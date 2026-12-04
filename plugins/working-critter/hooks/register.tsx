@@ -16,11 +16,11 @@ import type {
 // eye-bot.
 //
 // The lead reacts to the turn: it holds a prop while a tool runs, holds up a
-// "?" while a call waits on the person, flinches at a failed call, and says
-// goodbye when the turn ends (a cheer, a dizzy spell after Esc, a slump after
-// an error) standing on the turn's closing line. While Claude rests but
-// background work goes on, the crew shows in the band above the prompt, the
-// lead asleep beside it. `/critter` hides it all for a session.
+// "?" while a call waits on the person, and flinches at a failed call. When
+// the turn ends it says goodbye (a cheer, a dizzy spell after Esc, a slump
+// after an error) in the band above the prompt, then naps there until the
+// next turn, beside the crew of any background work still going on.
+// `/critter` hides it all for a session.
 //
 // The crew hangs absolutely positioned over the rows above its own, so it
 // takes no room there. Terminal only (Rasters of half blocks, two pixels per
@@ -42,13 +42,14 @@ const LEAVE_TICKS = 12 // a leaver goes up in a puff
 const FLASH_TICKS = 6 // a finished shell flashes its result before the puff
 const ALERT_TICKS = 30 // a monitor's antenna flashes this long on an event
 const OOPS_TICKS = 24 // the lead's flinch at a failed tool call
-const GOODBYE_TICKS = 46 // the lead's goodbye after a turn, ~3 s, its walk-off included
-const CLAIM_TICKS = 8 // how long the turn's closing line has to show up for the goodbye
+const GOODBYE_TICKS = 32 // the lead's goodbye after a turn, ~2 s, before it naps
+const NAP_EVERY = 3 // while it only naps between turns, every 3rd tick is drawn
 const HOLD_TICKS = 15 // a prop stays in hand this long after its tool is done, so a quick one shows
 const PET_TICKS = 20 // a pet's happy wiggle
 const FUSS_PETS = 5 // this many pets in FUSS_TICKS make it dizzy
 const FUSS_TICKS = 45
 const CARD_W = 34 // the hover card's width, in columns
+const HEAD_RIGHT = 9 // columns from the drawing's right edge to the middle of the lead's head
 const MAX_HELPERS = 8
 
 // Widths, in pixels (= terminal columns).
@@ -283,8 +284,9 @@ const s = {
   isSoundOn: false, // `/critter sound on`, kept between sessions
   soundAt: -Infinity,
   pets: [] as number[], // the ticks of the latest pets
-  // The goodbye after a turn, and the closing line it plays on once found.
-  goodbye: undefined as { kind: Goodbye; at: number; requestId: string | undefined } | undefined,
+  // The goodbye after a turn; after it the lead stays, asleep in the band.
+  goodbye: undefined as { kind: Goodbye; at: number } | undefined,
+  isNapping: false,
 }
 
 const lead = {
@@ -552,8 +554,6 @@ type Pose = {
   phase: number // the step of a trot
 }
 
-const LEAVE_AT = 32 // a goodbye's tick at which the lead walks off
-
 const leadPose = (frame: number, act: Act, t: number): Pose => {
   const p: Pose = {
     dx: 0,
@@ -591,12 +591,6 @@ const leadPose = (frame: number, act: Act, t: number): Pose => {
     p.arm = f.dy < 0 ? 'up' : 'rest'
     p.mouth = f.dy < 0 ? 'open' : 'smile'
     p.tailEvery = 2
-  }
-
-  // The end of a goodbye: off to the right, out of the drawing.
-  const walkOff = () => {
-    trot(2)
-    p.dx = t - LEAVE_AT
   }
 
   if (act === 'run') {
@@ -662,18 +656,16 @@ const leadPose = (frame: number, act: Act, t: number): Pose => {
     p.arm = t < 6 ? 'up' : 'rest'
     p.cheeks = C.body
   } else if (act === 'cheer') {
+    // Hops, then a wave, before it lies down for a nap.
     if (t < 20) {
       leap()
       p.arm = p.dy < 0 ? 'high' : 'up'
-      p.mouth = 'open'
-    } else if (t < LEAVE_AT) {
-      p.arm = 'wave'
-      p.mouth = 'open'
     } else {
-      walkOff()
+      p.arm = 'wave'
     }
 
-    p.eyes = t < LEAVE_AT ? 'happy' : 'open'
+    p.eyes = 'happy'
+    p.mouth = 'open'
     p.cheeks = C.glow
   } else if (act === 'dizzy') {
     if (t < 20) {
@@ -681,23 +673,16 @@ const leadPose = (frame: number, act: Act, t: number): Pose => {
       p.eyes = 'dizzy'
       p.mouth = 'o'
       p.arm = Math.floor(t / 3) % 2 ? 'up' : 'rest'
-    } else if (t < LEAVE_AT) {
-      p.arm = 'wave'
     } else {
-      walkOff()
+      p.arm = 'wave'
     }
   } else if (act === 'slump') {
-    if (t < LEAVE_AT) {
-      p.dy = 1
-      p.feet = 'none'
-      p.eyes = 'sad'
-      p.mouth = 'wavy'
-      p.isSplayed = true // ears down
-      p.tailEvery = 20
-    } else {
-      walkOff()
-    }
-
+    p.dy = 1
+    p.feet = 'none'
+    p.eyes = 'sad'
+    p.mouth = 'wavy'
+    p.isSplayed = true // ears down
+    p.tailEvery = 20
     p.cheeks = C.body
   }
 
@@ -950,7 +935,7 @@ const leadSprite = (frame: number, act: Act, t: number, site: Site): Canvas => {
     if (t % 20 < 12) {
       glyph(c, ['#', '#', '#', '.', '#'], 10, LEAD_TOP - 2, C.spark[0])
     }
-  } else if (act === 'cheer' && t < LEAVE_AT) {
+  } else if (act === 'cheer') {
     // Confetti, then a heart floating up.
     if (t < 20) {
       for (let i = 0; i < 5; i += 1) {
@@ -976,7 +961,7 @@ const leadSprite = (frame: number, act: Act, t: number, site: Site): Canvas => {
     const b = ORBIT[(i + 3) % ORBIT.length] ?? ORBIT[0]
     plot(c, x0 + a[0], y0 + a[1], C.spark[0])
     plot(c, x0 + b[0], y0 + b[1], C.spark[2])
-  } else if (act === 'slump' && t < LEAVE_AT) {
+  } else if (act === 'slump') {
     // A small rain cloud over its head.
     for (let x = 2; x <= 6; x += 1) {
       plot(c, x0 + x, LEAD_TOP - 2, C.cloud)
@@ -1385,11 +1370,6 @@ const endGoodbye = ($: EngineInterface) => {
   }
 
   s.goodbye = undefined
-
-  if (bye.requestId !== undefined) {
-    s.mounted.delete(bye.requestId)
-  }
-
   redraw($)
 }
 
@@ -1415,10 +1395,7 @@ const step = async ($: EngineInterface) => {
       const age = s.frame - bye.at
 
       if (age >= GOODBYE_TICKS) {
-        endGoodbye($)
-      } else if (age === CLAIM_TICKS && bye.requestId === undefined) {
-        // No closing line drew it: the band above the prompt does.
-        s.isDirty = true
+        endGoodbye($) // on to its nap
       }
     }
 
@@ -1451,6 +1428,17 @@ const step = async ($: EngineInterface) => {
     }
 
     s.idle = 0
+
+    // Only the lead napping between turns: a slower redraw is enough.
+    const isNapOnly =
+      s.crew.size === 0 &&
+      s.goodbye === undefined &&
+      s.frame - s.petAt >= PET_TICKS &&
+      [...s.mounted.values()].every(mount => mount.site === 'band')
+
+    if (isNapOnly && s.frame % NAP_EVERY !== 0) {
+      return
+    }
 
     for (const [id, mount] of [...s.mounted]) {
       const cells = toCells(scene(s.frame, mount))
@@ -1756,8 +1744,8 @@ const GOODBYES: Readonly<Record<string, Goodbye>> = {
   refusal: 'slump',
 }
 
-// The turn ended: the lead says goodbye on the turn's closing line ("Baked
-// for 3s"), or in the band if no closing line shows up.
+// The turn ended: the lead says goodbye in the band above the prompt, then
+// stays there, asleep, until the next turn.
 const sayGoodbye = ($: EngineInterface, reason: string) => {
   if (s.isHidden) {
     if (s.crew.size === 0) {
@@ -1768,15 +1756,12 @@ const sayGoodbye = ($: EngineInterface, reason: string) => {
   }
 
   const kind = GOODBYES[reason] ?? 'cheer'
-  s.goodbye = { kind, at: s.frame, requestId: undefined }
+  s.goodbye = { kind, at: s.frame }
+  s.isNapping = true
   start($)
   chirp($, kind === 'slump' ? 'oops' : kind)
-  redraw($) // the closing line may be drawn already
+  redraw($) // the band shows up at once
 }
-
-// Closing lines seen, by render id, with the tick each was first drawn on: a
-// line drawn again as it scrolls is never the turn that just ended.
-const closings = new Map<string, number>()
 
 const statusOutcome = (status: string): Outcome =>
   status === 'completed' ? 'ok' : status === 'failed' ? 'fail' : 'stop'
@@ -2013,9 +1998,13 @@ const cardLines = (site: Site): string[] => {
 const fit = (text: string, width: number): string =>
   text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width)
 
-// The crew's drawing with its hover card: a pointer on the crew shows, to its
-// left, what everyone is on and a button to pet the lead. No hook runs on a
-// hover; the card is drawn with the crew and the surface reveals it.
+// The crew's drawing with what a pointer on it reveals: a "♥" over the lead's
+// head that pets it, and to the left a card saying what everyone is on, with
+// a pet button too. No hook runs on a hover; both are drawn with the crew and
+// the surface reveals them. The drawing itself takes no press, so the heart
+// stands in for a click on the lead. The card overlaps the crew by a column:
+// with a gap, the pointer would leave the crew on its way to the card, and
+// the card would hide before it got there.
 type CardElements = {
   Box: ElementConstructor<BoxProps>
   Text: ElementConstructor<TextProps>
@@ -2031,9 +2020,12 @@ const withCard = ($: EngineInterface, elements: CardElements, mount: Mount) => {
   return (
     <Box key="crew-hover" width={mount.width} height={ROWS}>
       <Raster key={mount.key} columns={mount.width} rows={ROWS} cells={toCells(scene(s.frame, mount))} />
+      <Box position="absolute" top={0} right={HEAD_RIGHT} display="none" hover={{ display: 'flex' }}>
+        <Button key="pet-head" plain label="♥" onPress={() => pet($)} />
+      </Box>
       <Box
         position="absolute"
-        right={mount.width + 1}
+        right={mount.width - 1}
         bottom={0}
         width={CARD_W}
         flexDirection="column"
@@ -2193,51 +2185,6 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The turn's closing line ("Baked for 3s"): the lead says goodbye standing
-  // on its right end, then the line is drawn bare again.
-  on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
-    const line = await next(e)
-
-    if (!closings.has(e.requestId)) {
-      closings.set(e.requestId, s.frame)
-    }
-
-    const bye = s.goodbye
-
-    if (e.surface !== 'terminal' || bye === undefined || e.props.isExpanded === true) {
-      return line
-    }
-
-    if (bye.requestId === undefined) {
-      const firstAt = closings.get(e.requestId) ?? s.frame
-
-      if (firstAt < bye.at - CLAIM_TICKS || s.frame - bye.at >= CLAIM_TICKS) {
-        return line
-      }
-
-      bye.requestId = e.requestId
-    }
-
-    if (bye.requestId !== e.requestId) {
-      return line
-    }
-
-    const mount: Mount = { site: 'goodbye', key: 'goodbye', slots: [], more: 0, width: LEAD_W, denied: 0 }
-    s.mounted.set(e.requestId, mount)
-    start($)
-
-    const { Box, Raster } = $.ui.resolve(e)
-
-    return (
-      <Box>
-        {line}
-        <Box position="absolute" right={0} top={-(ROWS - 1)}>
-          <Raster key="goodbye" columns={LEAD_W} rows={ROWS} cells={toCells(scene(s.frame, mount))} />
-        </Box>
-      </Box>
-    )
-  })
-
   // A background task's notification row: an ending, or a monitor's event.
   on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
     const id = e.props.task?.id
@@ -2281,18 +2228,17 @@ export const register: Register = on => {
     )
   })
 
-  // Between turns, while background work goes on: the crew in the band above
-  // the prompt, the lead asleep at its end.
+  // Between turns: the band above the prompt. The lead says goodbye there as
+  // a turn ends, then naps at its end, with the crew of background work.
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
-    const bye = s.goodbye
-    const isGoodbye = bye !== undefined && bye.requestId === undefined && s.frame - bye.at >= CLAIM_TICKS
+    const isGoodbye = s.goodbye !== undefined
     const isPetted = s.frame - s.petAt < PET_TICKS
     const isShown =
       e.surface === 'terminal' &&
       !s.isHidden &&
       !e.props.isWorking &&
       !e.props.hasSurvey &&
-      (s.crew.size > 0 || isGoodbye || isPetted)
+      (s.isNapping || s.crew.size > 0 || isGoodbye || isPetted)
 
     if (!isShown) {
       s.mounted.delete(e.requestId)

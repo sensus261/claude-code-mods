@@ -119,16 +119,6 @@ const openTool = async ($: Engine, rowId: string, tool: string, input: unknown) 
   }
 }
 
-// The turn's closing line ("Baked for 3s").
-const closing = ($: Engine, requestId: string) =>
-  $.ui.mount({
-    plugin: PLUGIN,
-    surface: 'terminal',
-    component: 'TurnDuration',
-    requestId,
-    props: { word: 'Baked', durationMs: 3000 },
-  })
-
 // The main turn ends, answered or stopped.
 const endTurn = ($: Engine, reason: 'answer' | 'aborted' = 'answer') =>
   $.turn.complete({
@@ -548,47 +538,31 @@ test('a call waiting on the person brings up a "?" until it resolves', async ($,
   await ui.unmount()
 })
 
-test('when the turn ends the lead says goodbye on its closing line, then leaves it bare', async ($, on) => {
-  const { clock } = engine(on)
+test('when the turn ends the lead says goodbye in the band, then naps there until the next turn', async ($, on) => {
+  const { clock, frames } = engine(on)
   const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
   await clock.advance(3 * TICK)
   await ui.unmount()
 
   await endTurn($)
-  const line = await closing($, 'line-1')
-
-  expect(await line.find({ key: 'goodbye' })).toBeDefined()
-  expect(await line.find({ type: 'Text', text: /Sauteing/ })).toBeDefined()
-
-  await clock.advance(BYE)
-
-  expect(await line.find({ key: 'goodbye' })).toBeUndefined()
-  await line.unmount()
-})
-
-test('an old closing line brings no goodbye; the band above the prompt plays it', async ($, on) => {
-  const { clock } = engine(on)
-  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
-  const old = await closing($, 'line-old')
-  await clock.advance(20 * TICK)
-  await ui.unmount()
-
-  await endTurn($, 'aborted')
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await clock.advance(2 * TICK)
+  await clock.advance(24 * TICK)
 
-  expect(await old.find({ key: 'goodbye' })).toBeUndefined()
-  expect(await band.find({ key: 'crew' })).toBeUndefined()
-
-  await clock.advance(10 * TICK)
-
+  // A cheer: a wave and a heart.
   expect(await band.find({ key: 'crew' })).toBeDefined()
+  expect(colorsOf(frames.get('crew')).has(HEART)).toBe(true)
 
   await clock.advance(BYE)
+
+  // Asleep, and still there.
+  expect(await band.find({ key: 'crew' })).toBeDefined()
+  expect(colorsOf(frames.get('crew')).has(HEART)).toBe(false)
+
+  // The next turn takes it back to the working row.
+  await band.redraw({ ...BAND.props, isWorking: true })
 
   expect(await band.find({ key: 'crew' })).toBeUndefined()
   await band.unmount()
-  await old.unmount()
 })
 
 test('a hidden crew says no goodbye', async ($, on) => {
@@ -597,13 +571,13 @@ test('a hidden crew says no goodbye', async ($, on) => {
   await $.session.start(START)
   await critter($, 'off')
   await endTurn($)
-  const line = await closing($, 'line-h')
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   await clock.advance(2 * TICK)
 
-  expect(await line.find({ key: 'goodbye' })).toBeUndefined()
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
 
   await critter($, 'on')
-  await line.unmount()
+  await band.unmount()
 })
 
 test('the hover card says what the crew is on, and offers a pet', async ($, on) => {
@@ -621,6 +595,7 @@ test('the hover card says what the crew is on, and offers a pet', async ($, on) 
   expect(await ui.find({ type: 'Text', text: /Claude is thinking/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /1 background shell: npm run dev/ })).toBeDefined()
   expect(await ui.find({ key: 'pet' })).toBeDefined()
+  expect(await ui.find({ key: 'pet-head' })).toBeDefined()
 
   await notify($, 'row-6', 'shell-6', 'completed')
   await clock.advance(GONE)
@@ -733,4 +708,19 @@ test('/critter sound with a word it does not know says how to use it', async ($,
 
   expect(answer.text).toMatch(/Usage/)
   expect(played).toEqual([])
+})
+
+test('the heart over the head of the lead pets it too', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(HEART)).toBe(false)
+
+  await $.ui.press({ plugin: PLUGIN, key: 'pet-head' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(HEART)).toBe(true)
+  await clock.advance(30 * TICK)
+  await ui.unmount()
 })

@@ -27,18 +27,18 @@ Two small mods for the Claude Code terminal UI, and a workflow toolkit. Install 
 - **Background shells**: a little terminal on legs typing output. When the command ends it flashes green or red, then goes up in a puff.
 - **Monitors**: an eye-bot that scans side to side. Its antenna flashes and it hops when the monitor reports an event.
 
-Newcomers drop in from above. Between turns, while background work is still running, the crew moves to a band above the prompt and the main critter sleeps beside it.
+Newcomers drop in from above. Between turns the main critter naps in a band above the prompt, beside the crew of any background work still running. The band takes 5 rows; in a small window, `/critter off` hides it (see below).
 
 The main critter also reacts to what Claude does:
 
 - **While a tool runs** it holds a prop: a magnifier for Grep, Glob and Read, a pencil for Edit and Write, a globe for WebFetch and WebSearch, a little keyboard for Bash.
 - **When a call waits on you**, a permission prompt or a question, it holds up a "?" and waves at you.
 - **When a tool call fails** it flinches, with a sweat drop and a "!".
-- **When the turn ends** it says goodbye on the "Baked for…" line, then walks off: a cheer with confetti and a heart when Claude answered, a dizzy spell after Esc, a slump under a rain cloud after an error.
+- **When the turn ends** it says goodbye in the band above the prompt, then curls up there for a nap until the next turn: a cheer with confetti and a heart when Claude answered, a dizzy spell after Esc, a slump under a rain cloud after an error.
 
 ![working-critter: the main critter's reactions, animated: a magnifier, a pencil, a globe, a keyboard, a question mark, a flinch, a cheer, a dizzy spell, a slump and a pet](docs/images/working-critter-reactions.svg)
 
-Hover over the crew for a card saying what Claude and each helper are on, with a **♥ pet** button. `/critter pet` pets it too: a happy wiggle and hearts, even between turns. Pet it five times in a row and it gets dizzy. The card needs a terminal that reports the mouse, as fullscreen mode (`"tui": "fullscreen"`) does.
+Hover over the crew: a ♥ pops up over the main critter's head, and a card to its left says what Claude and each helper are on. Click the ♥, or the card's **♥ pet**, to pet it: a happy wiggle and hearts. `/critter pet` does the same, even between turns. Pet it five times in a row and it gets dizzy. Hovering needs a terminal that reports the mouse, as fullscreen mode (`"tui": "fullscreen"`) does.
 
 In a small window, type `/critter` to hide the crew for the rest of the session, and `/critter` again to bring it back (`/critter off` and `/critter on` set it outright). It works mid-turn and stays hidden through a plugin reload. New sessions start with the crew shown.
 

@@ -340,9 +340,9 @@ const holding = (tool: string, kind: string) => {
   setLead('tool', 0)
 }
 
-// A goodbye, looped before it walks off.
+// A goodbye, looped before it lies down for a nap.
 const goodbye = (kind: string) => {
-  s.goodbye = { kind, at: 0, requestId: 'line' }
+  s.goodbye = { kind, at: 0 }
 
   return { site: 'goodbye' }
 }
