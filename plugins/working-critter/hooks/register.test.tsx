@@ -30,6 +30,8 @@ const BAND = {
 const SLOT = 6
 // A tick's worth of milliseconds, rounded up.
 const TICK = 70
+// Long enough for the goodbye after a turn, its walk-off included.
+const BYE = 50 * TICK
 // Long enough for a finished shell's flash and any leaver's puff.
 const GONE = 20 * TICK
 
@@ -39,6 +41,7 @@ const GONE = 20 * TICK
 const engine = (on: On, agents: { id: string; status: string }[] = []) => {
   const clock = mock.clock(on)
   const blits: string[] = []
+  const frames = new Map<string, string>() // the last cells blitted, by key
 
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -48,6 +51,7 @@ const engine = (on: On, agents: { id: string; status: string }[] = []) => {
   on('ui.blit', (_, e) => {
     if ('cells' in e) {
       blits.push(e.key)
+      frames.set(e.key, e.cells)
     }
 
     return { value: {} }
@@ -56,8 +60,29 @@ const engine = (on: On, agents: { id: string; status: string }[] = []) => {
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
 
-  return { clock, blits }
+  return { clock, blits, frames }
 }
+
+// The colours a drawing's cells paint, foreground and background.
+const colorsOf = (cells: string | undefined): Set<number> => {
+  const bytes = Uint8Array.from(atob(cells ?? ''), ch => ch.charCodeAt(0))
+  const words = new Uint32Array(bytes.buffer)
+  const colors = new Set<number>()
+
+  for (let i = 0; i < words.length; i += 3) {
+    colors.add(words[i + 1] ?? 0)
+    colors.add(words[i + 2] ?? 0)
+  }
+
+  return colors
+}
+
+// Colours that only the lead's reactions paint.
+const LENS = 0xbfe3ff // the magnifier
+const SWEAT = 0x7cc4f0 // a flinch's sweat drop
+const ASKING = [0xffd166, 0xfff3c4] // the "?"
+const HEART = 0xff6b81
+const STARS = [0xffd166, 0xfff3c4] // a dizzy spell's
 
 // A tool call's row in the transcript: drawn while it runs, then again with
 // its result.
@@ -74,6 +99,35 @@ const runTool = async ($: Engine, rowId: string, tool: string, input: unknown, o
   await row.redraw({ tool, input, isRunning: false, ...flags, output })
   await row.unmount()
 }
+
+// A tool call's row while it runs; `end` draws it again, resolved.
+const openTool = async ($: Engine, rowId: string, tool: string, input: unknown) => {
+  const flags = { tool_use_id: rowId, isInterrupted: false }
+  const row = await $.ui.mount({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolUse',
+    requestId: rowId,
+    props: { tool, input, isRunning: true, isErrored: false, ...flags },
+  })
+
+  return {
+    end: async (output: unknown, isErrored = false) => {
+      await row.redraw({ tool, input, isRunning: false, isErrored, ...flags, output })
+      await row.unmount()
+    },
+  }
+}
+
+// The main turn ends, answered or stopped.
+const endTurn = ($: Engine, reason: 'answer' | 'aborted' = 'answer') =>
+  $.turn.complete({
+    answer: 'done',
+    durationMs: 3000,
+    isAborted: reason === 'aborted',
+    turnId: 'main-turn',
+    reason,
+  })
 
 // A background task's notification row.
 const notify = async ($: Engine, rowId: string, id: string, status?: string) => {
@@ -303,4 +357,370 @@ test('while Claude works, the band leaves the crew to the working row', async ($
     { message: 'stopped', task_id: 'monitor-2', task_type: 'monitor' },
   )
   await clock.advance(GONE)
+})
+
+// The session the mod keeps its choice under, and its store in memory.
+const SESSION = 'session-1'
+
+// It starts (or reloads), takes the mod's command, and names itself.
+const session = (on: On, id: string, entries?: Record<string, unknown>) => {
+  const commands: string[] = []
+
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => {
+    commands.push(e.name)
+
+    return { value: { command: e.name } }
+  })
+  on('session.id', () => ({ value: id }))
+  mock.store(on, entries)
+
+  return { commands }
+}
+
+const START = { cwd: '/repo', surface: 'terminal', isInteractive: true } as const
+
+// The person typing `/critter <args>` at the prompt.
+const critter = ($: Engine, args: string) =>
+  $.command.run({
+    command: 'critter',
+    args,
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 120 },
+  })
+
+test('/critter off hides the crew and keeps the label; /critter brings it back', async ($, on) => {
+  const { clock } = engine(on)
+  const { commands } = session(on, SESSION)
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(commands).toEqual(['critter'])
+  expect(await ui.find({ key: 'critter' })).toBeDefined()
+
+  const off = await critter($, 'off')
+  await clock.advance(TICK)
+
+  expect(off.text).toMatch(/hidden/)
+  expect(await ui.find({ type: 'Text', text: /Sauteing/ })).toBeDefined()
+  expect(await ui.find({ key: 'critter' })).toBeUndefined()
+
+  // A reload reads the choice back from the store.
+  await $.session.start(START)
+  await clock.advance(TICK)
+
+  expect(await ui.find({ key: 'critter' })).toBeUndefined()
+
+  const back = await critter($, '')
+  await clock.advance(TICK)
+
+  expect(back.text).toMatch(/shown/)
+  expect(await ui.find({ key: 'critter' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/critter with a word it does not know says how to use it and changes nothing', async ($, on) => {
+  engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+
+  const answer = await critter($, 'dance')
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(answer.text).toMatch(/Usage/)
+  expect(await ui.find({ key: 'critter' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a hidden crew stays out of the band between turns too', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+  await runTool(
+    $,
+    'tu-5',
+    'Monitor',
+    { description: 'CI', timeout_ms: 300000, command: 'watch-ci' },
+    { taskId: 'monitor-3', timeoutMs: 300000 },
+  )
+  await clock.advance(3 * TICK)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect(await ui.find({ key: 'crew' })).toBeDefined()
+
+  await critter($, 'off')
+  await clock.advance(TICK)
+
+  expect(await ui.find({ key: 'crew' })).toBeUndefined()
+
+  await critter($, 'on')
+  await notify($, 'row-5', 'monitor-3', 'completed')
+  await clock.advance(GONE)
+  await ui.unmount()
+})
+
+test('a session already hidden in the store starts hidden', async ($, on) => {
+  engine(on)
+  session(on, SESSION, { hiddenSessions: ['session-0', SESSION] })
+  await $.session.start(START)
+  const same = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(await same.find({ key: 'critter' })).toBeUndefined()
+  expect(await same.find({ type: 'Text', text: /Sauteing/ })).toBeDefined()
+  await same.unmount()
+})
+
+test('a new session is not hidden by the choice of another', async ($, on) => {
+  engine(on)
+  session(on, 'session-2', { hiddenSessions: [SESSION] })
+  await $.session.start(START)
+  const fresh = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(await fresh.find({ key: 'critter' })).toBeDefined()
+  await fresh.unmount()
+})
+
+test('while Grep runs the lead holds a magnifier, and puts it down after', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  const grep = await openTool($, 'tu-g', 'Grep', { pattern: 'queue' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(LENS)).toBe(true)
+
+  // Kept in hand a moment, so a quick search still shows.
+  await grep.end({ filenames: [], numFiles: 0 })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(LENS)).toBe(true)
+
+  await clock.advance(20 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(LENS)).toBe(false)
+  await ui.unmount()
+})
+
+test('a failed tool call makes the lead flinch for a moment', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  const bash = await openTool($, 'tu-e', 'Bash', { command: 'npm test' })
+  await bash.end({ stdout: '', stderr: 'failed', interrupted: false }, true)
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(SWEAT)).toBe(true)
+
+  await clock.advance(30 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(SWEAT)).toBe(false)
+  await ui.unmount()
+})
+
+test('a call waiting on the person brings up a "?" until it resolves', async ($, on) => {
+  const { clock, frames } = engine(on)
+  on('tool.check', () => ({ decision: 'ask' }))
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  const isAsking = () => ASKING.some(color => colorsOf(frames.get('critter')).has(color))
+
+  await clock.advance(3 * TICK)
+
+  expect(isAsking()).toBe(false)
+
+  await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'tu-q' })
+  await clock.advance(3 * TICK)
+
+  expect(isAsking()).toBe(true)
+
+  const bash = await openTool($, 'tu-q', 'Bash', { command: 'rm -rf build' })
+  await bash.end({ stdout: '', stderr: '', interrupted: false })
+  await clock.advance(3 * TICK)
+
+  expect(isAsking()).toBe(false)
+  await ui.unmount()
+})
+
+test('when the turn ends the lead says goodbye in the band, then naps there until the next turn', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await clock.advance(3 * TICK)
+  await ui.unmount()
+
+  await endTurn($)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await clock.advance(24 * TICK)
+
+  // A cheer: a wave and a heart.
+  expect(await band.find({ key: 'crew' })).toBeDefined()
+  expect(colorsOf(frames.get('crew')).has(HEART)).toBe(true)
+
+  await clock.advance(BYE)
+
+  // Asleep, and still there.
+  expect(await band.find({ key: 'crew' })).toBeDefined()
+  expect(colorsOf(frames.get('crew')).has(HEART)).toBe(false)
+
+  // The next turn takes it back to the working row.
+  await band.redraw({ ...BAND.props, isWorking: true })
+
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a hidden crew says no goodbye', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+  await critter($, 'off')
+  await endTurn($)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await clock.advance(2 * TICK)
+
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+
+  await critter($, 'on')
+  await band.unmount()
+})
+
+test('the hover card says what the crew is on, and offers a pet', async ($, on) => {
+  const { clock } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await runTool(
+    $,
+    'tu-6',
+    'Bash',
+    { command: 'npm run dev', run_in_background: true },
+    { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'shell-6' },
+  )
+  await clock.advance(3 * TICK)
+
+  expect(await ui.find({ type: 'Text', text: /Claude is thinking/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 background shell: npm run dev/ })).toBeDefined()
+  expect(await ui.find({ key: 'pet' })).toBeDefined()
+  expect(await ui.find({ key: 'pet-head' })).toBeDefined()
+
+  await notify($, 'row-6', 'shell-6', 'completed')
+  await clock.advance(GONE)
+  await ui.unmount()
+})
+
+test('a pet makes the lead wiggle with hearts; too many make it dizzy', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await clock.advance(3 * TICK)
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(HEART)).toBe(true)
+
+  for (let i = 0; i < 4; i += 1) {
+    await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+  }
+
+  await clock.advance(3 * TICK)
+  const colors = colorsOf(frames.get('critter'))
+
+  expect(colors.has(HEART)).toBe(false)
+  expect(STARS.some(color => colors.has(color))).toBe(true)
+  await clock.advance(60 * TICK)
+  await ui.unmount()
+})
+
+test('/critter pet between turns brings the lead out in the band for a moment', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+
+  const answer = await critter($, 'pet')
+  await clock.advance(2 * TICK)
+
+  expect(answer.text).toBe('♥')
+  expect(await band.find({ key: 'crew' })).toBeDefined()
+
+  await clock.advance(30 * TICK)
+
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+  await band.unmount()
+})
+
+// The clips the mod plays, by asset.
+const speaker = (on: On) => {
+  const played: string[] = []
+
+  on('audio.play', (_, e) => {
+    if ('asset' in e.clip && e.clip.asset !== undefined) {
+      played.push(e.clip.asset)
+    }
+
+    return { value: undefined }
+  })
+
+  return { played }
+}
+
+test('sounds stay off until /critter sound on, then a pet chirps', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  const { played } = speaker(on)
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+  await clock.advance(3 * TICK)
+
+  expect(played).toEqual([])
+
+  const answer = await critter($, 'sound on')
+
+  expect(answer.text).toMatch(/sounds on/)
+  expect(played).toEqual(['sounds/pet.wav']) // a sample
+
+  await clock.advance(40 * TICK)
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+
+  expect(played).toEqual(['sounds/pet.wav', 'sounds/pet.wav'])
+
+  await critter($, 'sound off')
+  await clock.advance(40 * TICK)
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+
+  expect(played).toHaveLength(2)
+  await clock.advance(30 * TICK)
+  await ui.unmount()
+})
+
+test('sounds turned on hold in the next session, and a turn ends with a cheer', async ($, on) => {
+  engine(on)
+  session(on, 'session-3', { sound: true })
+  const { played } = speaker(on)
+  await $.session.start(START)
+  await endTurn($)
+
+  expect(played).toEqual(['sounds/cheer.wav'])
+})
+
+test('/critter sound with a word it does not know says how to use it', async ($, on) => {
+  engine(on)
+  session(on, SESSION)
+  const { played } = speaker(on)
+  await $.session.start(START)
+  const answer = await critter($, 'sound loud')
+
+  expect(answer.text).toMatch(/Usage/)
+  expect(played).toEqual([])
+})
+
+test('the heart over the head of the lead pets it too', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(HEART)).toBe(false)
+
+  await $.ui.press({ plugin: PLUGIN, key: 'pet-head' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(HEART)).toBe(true)
+  await clock.advance(30 * TICK)
+  await ui.unmount()
 })

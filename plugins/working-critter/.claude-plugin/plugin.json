@@ -1,5 +1,5 @@
 {
   "name": "working-critter",
-  "version": "0.2.0",
-  "description": "A tiny pixel crew runs at the top-right corner while Claude is working: one critter per agent, plus background shells and monitors."
+  "version": "0.3.0",
+  "description": "A tiny pixel crew runs above the prompt while Claude is working: one critter per agent, plus background shells and monitors. The main critter reacts to tools, questions, errors and the end of each turn."
 }
