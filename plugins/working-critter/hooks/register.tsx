@@ -1,16 +1,22 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 // ---------------------------------------------------------------------------
-// working-critter: a tiny pixel crew trots at the right edge of the row that
-// carries Claude's own "working" label. The main critter leads; every running
-// subagent follows as a smaller critter, every background shell as a little
-// terminal on legs, every monitor as a watchful eye-bot. While Claude rests
-// but background work goes on, the crew shows in the band above the prompt,
-// the main critter asleep beside it.
+// working-critter: a tiny pixel crew trots at the right end of the row that
+// carries Claude's own "working" label, just above the prompt. The main
+// critter leads; every running subagent follows as a smaller critter, every
+// background shell as a little terminal on legs, every monitor as a watchful
+// eye-bot.
 //
-// The crew hangs absolutely positioned over the working row, so it takes no
-// room there. Terminal only (Rasters of half blocks, two pixels per cell,
-// repainted with $.ui.blit).
+// The lead reacts to the turn: it holds a prop while a tool runs, holds up a
+// "?" while a call waits on the person, flinches at a failed call, and says
+// goodbye when the turn ends (a cheer, a dizzy spell after Esc, a slump after
+// an error) standing on the turn's closing line. While Claude rests but
+// background work goes on, the crew shows in the band above the prompt, the
+// lead asleep beside it. `/critter` hides it all for a session.
+//
+// The crew hangs absolutely positioned over the rows above its own, so it
+// takes no room there. Terminal only (Rasters of half blocks, two pixels per
+// cell, repainted with $.ui.blit).
 // ---------------------------------------------------------------------------
 
 const ROWS = 5 // terminal rows: the lead's 4, and 1 above it for hops and pop-ups
@@ -27,11 +33,16 @@ const ARRIVE_TICKS = 6 // a newcomer drops in from above
 const LEAVE_TICKS = 12 // a leaver goes up in a puff
 const FLASH_TICKS = 6 // a finished shell flashes its result before the puff
 const ALERT_TICKS = 30 // a monitor's antenna flashes this long on an event
+const OOPS_TICKS = 24 // the lead's flinch at a failed tool call
+const GOODBYE_TICKS = 46 // the lead's goodbye after a turn, ~3 s, its walk-off included
+const CLAIM_TICKS = 8 // how long the turn's closing line has to show up for the goodbye
+const HOLD_TICKS = 15 // a prop stays in hand this long after its tool is done, so a quick one shows
 const MAX_HELPERS = 8
 
 // Widths, in pixels (= terminal columns).
 const LANE = 3 // speed lines run here, behind the crew
-const LEAD_W = 10 // the lead's 9, and a column in front of it for thought dots and sparks
+const SPRITE_W = 9 // the lead itself
+const LEAD_W = 14 // the lead, and 5 columns in front of it for what it holds or says
 const HELPER_W = 5
 const GAP = 1
 const MORE_W = 4 // the "..." standing in for helpers past the cap
@@ -47,6 +58,18 @@ const C = {
   tongue: 0xc4505e,
   blush: 0xea8e84,
   glow: 0xf7a1a8, // the blush when it is happy
+  sweat: 0x7cc4f0,
+  rim: 0xa8adb6, // a magnifier's
+  lens: 0xbfe3ff,
+  wood: 0x8a6a4a,
+  pencil: 0xffd166,
+  ink: 0x6c7280,
+  ocean: 0x5c9ded,
+  land: 0x7cc46a,
+  key: 0x8b9099,
+  keyLit: 0xc6f6c4,
+  heart: 0xff6b81,
+  cloud: 0x9a9ca6,
   trail: [0xd97757, 0x9a5640, 0x5e3c30],
   dust: 0x8a7a70,
   puff: [0xe6e1dc, 0xb8b2ac, 0x7d7873],
@@ -183,9 +206,11 @@ const sprite = (
 type Kind = 'agent' | 'shell' | 'monitor'
 type Outcome = 'ok' | 'fail' | 'stop'
 type HelperAct = 'walk' | 'hop' | 'cheer' | 'carry' | 'rest' | 'scan' | 'stare' | 'shuffle'
-type LeadAct = 'run' | 'dash' | 'hop' | 'look' | 'turn' | 'wave' | 'sleep' | 'peek' | 'stretch'
+type LeadAct = 'run' | 'dash' | 'hop' | 'look' | 'turn' | 'wave' | 'sleep' | 'peek' | 'stretch' | 'tool'
+type ToolKind = 'search' | 'edit' | 'web' | 'shell' // what the lead holds while a tool runs
+type Goodbye = 'cheer' | 'dizzy' | 'slump' // a turn answered, stopped with Esc, or failed
 type Mode = 'requesting' | 'responding' | 'thinking' | 'tool-input' | 'tool-use'
-type Site = 'spinner' | 'band'
+type Site = 'spinner' | 'band' | 'goodbye'
 
 type Member = {
   id: string
@@ -233,6 +258,16 @@ const s = {
   mode: 'requesting' as Mode,
   frame: 0,
   idle: 0,
+  // Tool rows seen running, by row id (the call's id), with the prop the
+  // lead holds for each, if any.
+  tools: new Map<string, ToolKind | undefined>(),
+  held: undefined as { kind: ToolKind; until: number } | undefined, // the last prop, still in hand
+  // Calls waiting on the person (a permission prompt, a question), by id.
+  asking: new Map<string, number>(),
+  askAt: 0,
+  oopsAt: -Infinity,
+  // The goodbye after a turn, and the closing line it plays on once found.
+  goodbye: undefined as { kind: Goodbye; at: number; requestId: string | undefined } | undefined,
 }
 
 const lead = {
@@ -275,12 +310,13 @@ const chooseLead = (frame: number, isResting: boolean) => {
         ['look', s.mode === 'thinking' ? 16 : 8],
         ['wave', 6],
         ['turn', helpers > 0 ? 10 : 0],
+        ['tool', currentTool() !== undefined ? 60 : 0],
       ],
       'run',
     )
 
     // Nothing but running twice in a row: a show-off is a nuisance.
-    if (act === previous && act !== 'run') {
+    if (act === previous && act !== 'run' && act !== 'tool') {
       act = 'run'
     }
   }
@@ -295,6 +331,7 @@ const chooseLead = (frame: number, isResting: boolean) => {
     sleep: () => between(60, 140),
     peek: () => between(20, 36),
     stretch: () => between(10, 14),
+    tool: () => between(30, 70),
   }
 
   lead.act = act
@@ -363,6 +400,11 @@ const advance = (frame: number) => {
     if (mount.site === 'spinner') {
       isResting = false
     }
+  }
+
+  // The tool it held is done: on to something else.
+  if (lead.act === 'tool' && currentTool() === undefined) {
+    lead.actUntil = frame
   }
 
   if (isResting !== lead.isResting || frame >= lead.actUntil) {
@@ -468,13 +510,18 @@ const dust = (c: Canvas, left: number, right: number) => {
   plot(c, right, GROUND, C.dust)
 }
 
-type Eyes = 'open' | 'left' | 'right' | 'up' | 'blink' | 'sleep' | 'happy'
-type Mouth = 'smile' | 'open' | 'none'
-type Arm = 'rest' | 'swing' | 'up' | 'high' | 'wave'
+type Eyes = 'open' | 'left' | 'right' | 'up' | 'blink' | 'sleep' | 'happy' | 'wide' | 'dizzy' | 'sad'
+type Mouth = 'smile' | 'open' | 'o' | 'wavy' | 'none'
+type Arm = 'rest' | 'swing' | 'up' | 'high' | 'wave' | 'hold' | 'pen' | 'tap'
 type Feet = 'stand' | 'left' | 'right' | 'splay' | 'none'
+
+// What the lead is doing on a frame: one of its own acts, or a reaction that
+// takes over (a question for the person, a flinch, a goodbye).
+type Act = LeadAct | 'ask' | 'oops' | Goodbye
 
 // How the lead holds itself on one frame of an act.
 type Pose = {
+  dx: number
   dy: number
   sq: number // 1 squashes the head down onto the body, -1 stretches it up
   lean: number // a dash leans the head forward
@@ -488,9 +535,11 @@ type Pose = {
   phase: number // the step of a trot
 }
 
-const leadPose = (frame: number, act: LeadAct): Pose => {
-  const t = frame - lead.actAt
+const LEAVE_AT = 32 // a goodbye's tick at which the lead walks off
+
+const leadPose = (frame: number, act: Act, t: number): Pose => {
   const p: Pose = {
+    dx: 0,
     dy: 0,
     sq: 0,
     lean: 0,
@@ -504,17 +553,19 @@ const leadPose = (frame: number, act: LeadAct): Pose => {
     phase: 0,
   }
 
-  if (act === 'run' || act === 'dash') {
-    // A trot (left, both, right, both): up a pixel on each single foot.
-    const phase = Math.floor(t / (act === 'dash' ? 2 : 3)) % 4
+  // A trot (left, both, right, both): up a pixel on each single foot.
+  const trot = (every: number) => {
+    const phase = Math.floor(t / every) % 4
     p.phase = phase
     p.feet = phase === 0 ? 'left' : phase === 2 ? 'right' : 'stand'
     p.dy = phase % 2 === 0 ? -1 : 0
     p.isSplayed = phase % 2 === 1
     p.arm = 'swing'
-    p.tailEvery = act === 'dash' ? 1 : 2
-    p.lean = act === 'dash' ? 1 : 0
-  } else if (act === 'hop') {
+    p.tailEvery = 2
+  }
+
+  // A hop: a crouch, a stretch on the way up, a squash where it lands.
+  const leap = () => {
     const f = LEAP[t % LEAP.length] ?? LEAP[0]
     p.dy = f.dy
     p.sq = f.sq
@@ -523,6 +574,22 @@ const leadPose = (frame: number, act: LeadAct): Pose => {
     p.arm = f.dy < 0 ? 'up' : 'rest'
     p.mouth = f.dy < 0 ? 'open' : 'smile'
     p.tailEvery = 2
+  }
+
+  // The end of a goodbye: off to the right, out of the drawing.
+  const walkOff = () => {
+    trot(2)
+    p.dx = t - LEAVE_AT
+  }
+
+  if (act === 'run') {
+    trot(3)
+  } else if (act === 'dash') {
+    trot(2)
+    p.lean = 1
+    p.tailEvery = 1
+  } else if (act === 'hop') {
+    leap()
   } else if (act === 'look') {
     p.eyes = s.mode === 'thinking' ? 'up' : Math.floor(t / 8) % 2 === 0 ? 'left' : 'right'
   } else if (act === 'turn') {
@@ -549,6 +616,63 @@ const leadPose = (frame: number, act: LeadAct): Pose => {
     p.eyes = 'happy'
     p.mouth = 'open'
     p.cheeks = C.glow
+  } else if (act === 'tool') {
+    const kind = currentTool()
+    p.eyes = kind === 'web' ? 'up' : 'right'
+    p.arm = kind === 'edit' ? 'pen' : kind === 'shell' ? 'tap' : kind === 'web' ? 'high' : 'hold'
+  } else if (act === 'ask') {
+    // Turned to the person, waving: it waits on them.
+    p.mouth = 'o'
+    p.arm = 'wave'
+  } else if (act === 'oops') {
+    if (t < 3) {
+      p.dx = -1
+      p.sq = 1
+      p.feet = 'splay'
+    }
+
+    p.eyes = 'wide'
+    p.mouth = 'wavy'
+    p.arm = t < 6 ? 'up' : 'rest'
+    p.cheeks = C.body
+  } else if (act === 'cheer') {
+    if (t < 20) {
+      leap()
+      p.arm = p.dy < 0 ? 'high' : 'up'
+      p.mouth = 'open'
+    } else if (t < LEAVE_AT) {
+      p.arm = 'wave'
+      p.mouth = 'open'
+    } else {
+      walkOff()
+    }
+
+    p.eyes = t < LEAVE_AT ? 'happy' : 'open'
+    p.cheeks = C.glow
+  } else if (act === 'dizzy') {
+    if (t < 20) {
+      p.dx = [0, 1, 0, -1][Math.floor(t / 4) % 4] ?? 0
+      p.eyes = 'dizzy'
+      p.mouth = 'o'
+      p.arm = Math.floor(t / 3) % 2 ? 'up' : 'rest'
+    } else if (t < LEAVE_AT) {
+      p.arm = 'wave'
+    } else {
+      walkOff()
+    }
+  } else if (act === 'slump') {
+    if (t < LEAVE_AT) {
+      p.dy = 1
+      p.feet = 'none'
+      p.eyes = 'sad'
+      p.mouth = 'wavy'
+      p.isSplayed = true // ears down
+      p.tailEvery = 20
+    } else {
+      walkOff()
+    }
+
+    p.cheeks = C.body
   }
 
   const isLooking = p.eyes === 'open' || p.eyes === 'left' || p.eyes === 'right'
@@ -561,41 +685,117 @@ const leadPose = (frame: number, act: LeadAct): Pose => {
 }
 
 // Each 2 x 2 eye, row by row: open with a shine pixel, glancing, shut.
-const EYE_CELLS: Record<Exclude<Eyes, 'up'>, readonly [number, number, number, number]> = {
+const EYE_CELLS: Record<Exclude<Eyes, 'up' | 'dizzy'>, readonly [number, number, number, number]> = {
   open: [C.shine, C.eye, C.eye, C.eye],
   left: [C.eye, C.shine, C.eye, C.shine],
   right: [C.shine, C.eye, C.shine, C.eye],
   blink: [C.body, C.body, C.eye, C.eye],
   sleep: [C.body, C.body, C.shade, C.shade],
   happy: [C.eye, C.eye, C.body, C.body],
+  wide: [C.shine, C.shine, C.shine, C.eye],
+  sad: [C.body, C.body, C.eye, C.eye],
 }
 
-const drawEyes = (c: Canvas, x0: number, y0: number, eyes: Eyes) => {
-  for (const ex of EYES) {
+const drawEyes = (c: Canvas, frame: number, x0: number, y0: number, eyes: Eyes) => {
+  EYES.forEach((ex, i) => {
     // Looking up lifts the open eye a pixel.
     const y = y0 + 3 - (eyes === 'up' ? 1 : 0)
-    const [a, b, d, e] = EYE_CELLS[eyes === 'up' ? 'open' : eyes]
+    let cells: readonly [number, number, number, number]
 
+    if (eyes === 'dizzy') {
+      // Swirling: the pupil goes round.
+      cells =
+        Math.floor(frame / 2) % 2
+          ? [C.eye, C.body, C.body, C.eye]
+          : [C.body, C.eye, C.eye, C.body]
+    } else {
+      cells = EYE_CELLS[eyes === 'up' ? 'open' : eyes]
+    }
+
+    const [a, b, d, e] = cells
     plot(c, x0 + ex, y, a)
     plot(c, x0 + ex + 1, y, b)
     plot(c, x0 + ex, y + 1, d)
     plot(c, x0 + ex + 1, y + 1, e)
+
+    // Worried brows, raised in the middle.
+    if (eyes === 'sad') {
+      plot(c, x0 + ex + (i === 0 ? 1 : 0), y - 1, C.shade)
+    }
+  })
+}
+
+// Glyphs drawn beside the lead, 3 wide: a question and a fright.
+const QUESTION = ['###', '..#', '.##', '...', '.#.']
+const HEART = [[0, 0], [2, 0], [0, 1], [1, 1], [2, 1], [1, 2]] as const
+const ORBIT = [[0, 0], [2, -1], [4, -2], [6, -1], [8, 0], [4, -1]] as const
+
+const glyph = (c: Canvas, rows: readonly string[], x: number, y: number, color: number) => {
+  rows.forEach((row, ry) => {
+    for (let rx = 0; rx < row.length; rx += 1) {
+      if (row[rx] === '#') {
+        plot(c, x + rx, y + ry, color)
+      }
+    }
+  })
+}
+
+// What the lead holds while a tool runs, in the columns in front of it.
+const drawProp = (c: Canvas, frame: number, t: number, y0: number, kind: ToolKind) => {
+  if (kind === 'search') {
+    // A magnifier, swept to and fro, its lens glinting now and then.
+    const lx = 10 + ([0, 1, 1, 0][Math.floor(t / 5) % 4] ?? 0)
+    const ly = y0 + 1
+
+    for (const [dx, dy] of [[1, 0], [0, 1], [2, 1], [1, 2]] as const) {
+      plot(c, lx + dx, ly + dy, C.rim)
+    }
+
+    plot(c, lx + 1, ly + 1, t % 10 < 2 ? C.shine : C.lens)
+    plot(c, lx, ly + 2, C.wood)
+    plot(c, lx - 1, ly + 3, C.wood)
+  } else if (kind === 'edit') {
+    // A pencil scribbling a line along the ground.
+    const w = Math.floor(frame / 2) % 2
+    plot(c, 9 + w, y0 + 6, C.eye)
+    plot(c, 10 + w, y0 + 5, C.pencil)
+    plot(c, 11 + w, y0 + 4, C.pencil)
+    plot(c, 12 + w, y0 + 3, C.ear)
+
+    for (let i = 0; i < Math.min(4, Math.floor(t / 3) % 6); i += 1) {
+      plot(c, 9 + i, GROUND, C.ink)
+    }
+  } else if (kind === 'web') {
+    // A globe held up, turning.
+    const k = Math.floor(frame / 4) % 3
+
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [2, 1], [1, 2]] as const) {
+      const isLand = (dy === 1 && dx === k) || (dx === 1 && dy === (k === 0 ? 2 : k === 2 ? 0 : -1))
+      plot(c, 9 + dx, y0 + dy, isLand ? C.land : C.ocean)
+    }
+  } else {
+    // A little keyboard on the ground, its keys lighting up as it types.
+    const lit = frame % 2 === 0 ? Math.floor(noise(frame, 7) * 4) : -1
+
+    for (let i = 0; i < 4; i += 1) {
+      plot(c, 9 + i, GROUND, i === lit ? C.keyLit : C.key)
+    }
   }
 }
 
 // The lead in a canvas of its own, facing right, so a turn can flip it whole.
-const leadSprite = (frame: number, act: LeadAct, site: Site): Canvas => {
+const leadSprite = (frame: number, act: Act, t: number, site: Site): Canvas => {
   const c = canvas(LEAD_W)
-  const t = frame - lead.actAt
-  const p = leadPose(frame, act)
+  const p = leadPose(frame, act, t)
+  const x0 = p.dx
   const y0 = LEAD_TOP + p.dy
   const rowY = (r: number) => y0 + r + (r < 3 ? p.sq : 0)
-  const rowX = (r: number) => (r < 3 ? p.lean : 0)
+  const rowX = (r: number) => x0 + (r < 3 ? p.lean : 0)
 
   // The tail, behind the body.
   const tail = TAIL[Math.floor(frame / p.tailEvery) % TAIL.length] ?? TAIL[0]
 
-  tail.forEach(([tx, ty], i) => plot(c, tx, y0 + ty, i === tail.length - 1 ? C.light : C.shade))
+  tail.forEach(([tx, ty], i) => plot(c, x0 + tx, y0 + ty, i === tail.length - 1 ? C.light : C.shade))
 
   // The body, bottom up, so a squash lays the head over the chest.
   for (let r = LEAD.length - 1; r >= 0; r -= 1) {
@@ -612,18 +812,18 @@ const leadSprite = (frame: number, act: LeadAct, site: Site): Canvas => {
 
       // A stretch opens a gap under the head: the neck fills it.
       if (p.sq < 0 && r === 2) {
-        plot(c, x, y0 + r, color)
+        plot(c, x0 + x, y0 + r, color)
       }
     }
   }
 
   // A squash spreads the bottom wider; a stretch draws it in.
   if (p.sq > 0) {
-    plot(c, 1, y0 + 6, C.body)
-    plot(c, 7, y0 + 6, C.body)
+    plot(c, x0 + 1, y0 + 6, C.body)
+    plot(c, x0 + 7, y0 + 6, C.body)
   } else if (p.sq < 0) {
-    plot(c, 2, y0 + 6, NONE)
-    plot(c, 6, y0 + 6, NONE)
+    plot(c, x0 + 2, y0 + 6, NONE)
+    plot(c, x0 + 6, y0 + 6, NONE)
   }
 
   EARS.forEach((ex, i) => {
@@ -633,26 +833,35 @@ const leadSprite = (frame: number, act: LeadAct, site: Site): Canvas => {
 
   // The face: cheeks, eyes, mouth.
   for (const cx of CHEEKS) {
-    plot(c, cx, y0 + 5, p.cheeks)
+    plot(c, x0 + cx, y0 + 5, p.cheeks)
   }
 
-  drawEyes(c, 0, y0, p.eyes)
+  drawEyes(c, frame, x0, y0, p.eyes)
 
-  if (p.mouth !== 'none') {
-    plot(c, MOUTH[0], y0 + MOUTH[1], C.mouth)
+  const [mx, my] = MOUTH
+
+  if (p.mouth === 'smile' || p.mouth === 'open') {
+    plot(c, x0 + mx, y0 + my, C.mouth)
   }
 
   if (p.mouth === 'open') {
-    plot(c, MOUTH[0], y0 + MOUTH[1] + 1, C.tongue)
+    plot(c, x0 + mx, y0 + my + 1, C.tongue)
+  } else if (p.mouth === 'o') {
+    plot(c, x0 + mx, y0 + my, C.eye)
+  } else if (p.mouth === 'wavy') {
+    const k = Math.floor(frame / 3) % 2
+    plot(c, x0 + mx - 1, y0 + my + k, C.mouth)
+    plot(c, x0 + mx, y0 + my + 1 - k, C.mouth)
+    plot(c, x0 + mx + 1, y0 + my + k, C.mouth)
   }
 
-  // The arm: swinging on a trot, up on a hop, waving, or high on a stretch.
+  // The arm: swinging, up, waving, holding something, or tapping keys.
   const arm = (point: readonly [number, number], lift = 0) =>
-    plot(c, point[0], y0 + point[1] - lift, C.shade)
+    plot(c, x0 + point[0], y0 + point[1] - lift, C.shade)
 
   if (p.arm === 'swing') {
     arm(ARM.rest, p.phase < 2 ? 1 : 0)
-  } else if (p.arm === 'up') {
+  } else if (p.arm === 'up' || p.arm === 'hold') {
     arm(ARM.up)
   } else if (p.arm === 'high') {
     arm(ARM.up)
@@ -663,6 +872,10 @@ const leadSprite = (frame: number, act: LeadAct, site: Site): Canvas => {
     if (Math.floor(t / 3) % 2 === 0) {
       arm(ARM.high)
     }
+  } else if (p.arm === 'pen') {
+    arm([8, 4])
+  } else if (p.arm === 'tap') {
+    arm(frame % 4 < 2 ? [8, 5] : [8, 6])
   } else {
     arm(ARM.rest)
   }
@@ -672,24 +885,73 @@ const leadSprite = (frame: number, act: LeadAct, site: Site): Canvas => {
   const [left = 3, right = 5] = FEET
 
   if (p.feet === 'splay') {
-    plot(c, left - 1, feet, C.shade)
-    plot(c, right + 1, feet, C.shade)
+    plot(c, x0 + left - 1, feet, C.shade)
+    plot(c, x0 + right + 1, feet, C.shade)
   } else if (p.feet !== 'none') {
     if (p.feet !== 'right') {
-      plot(c, left, feet, C.shade)
+      plot(c, x0 + left, feet, C.shade)
     }
 
     if (p.feet !== 'left') {
-      plot(c, right, feet, C.shade)
+      plot(c, x0 + right, feet, C.shade)
     }
   }
 
-  if (act === 'hop' && t % LEAP.length === LANDING) {
-    dust(c, 1, 7)
+  if (p.sq > 0 && p.feet === 'splay' && act !== 'oops') {
+    dust(c, x0 + 1, x0 + 7)
   }
 
-  // What is on its mind, in the row over its head and the column before it.
-  if (act === 'sleep') {
+  // What is on its mind, in the row over its head and the columns before it.
+  if (act === 'tool') {
+    const kind = currentTool()
+
+    if (kind !== undefined) {
+      drawProp(c, frame, t, y0, kind)
+    }
+  } else if (act === 'ask') {
+    glyph(c, QUESTION, 10, LEAD_TOP - 2, Math.floor(frame / 4) % 3 === 0 ? C.spark[2] : C.spark[0])
+  } else if (act === 'oops') {
+    // A sweat drop runs down, and a "!" flashes.
+    plot(c, x0 + 8, y0 + (Math.floor(t / 3) % 4), C.sweat)
+
+    if (t % 20 < 12) {
+      glyph(c, ['#', '#', '#', '.', '#'], 10, LEAD_TOP - 2, C.spark[0])
+    }
+  } else if (act === 'cheer' && t < LEAVE_AT) {
+    // Confetti, then a heart floating up.
+    if (t < 20) {
+      for (let i = 0; i < 5; i += 1) {
+        const x = (i * 7 + Math.floor(frame / 4) * 3) % LEAD_W
+        const y = (Math.floor(frame / 2) + i * 3) % 6
+
+        // Around the lead, never over it.
+        if ((c.px[y * LEAD_W + x] ?? NONE) === NONE) {
+          plot(c, x, y, C.spark[i % C.spark.length] ?? C.spark[0])
+        }
+      }
+    } else {
+      const rise = Math.floor((t - 20) / 3)
+
+      for (const [dx, dy] of HEART) {
+        plot(c, 10 + dx, y0 + 1 - rise + dy, C.heart)
+      }
+    }
+  } else if (act === 'dizzy' && t < 20) {
+    // Stars going round its head.
+    const i = Math.floor(frame / 2) % ORBIT.length
+    const a = ORBIT[i] ?? ORBIT[0]
+    const b = ORBIT[(i + 3) % ORBIT.length] ?? ORBIT[0]
+    plot(c, x0 + a[0], y0 + a[1], C.spark[0])
+    plot(c, x0 + b[0], y0 + b[1], C.spark[2])
+  } else if (act === 'slump' && t < LEAVE_AT) {
+    // A small rain cloud over its head.
+    for (let x = 2; x <= 6; x += 1) {
+      plot(c, x0 + x, LEAD_TOP - 2, C.cloud)
+    }
+
+    const k = Math.floor(frame / 3) % 2
+    plot(c, x0 + 3 + k * 2, LEAD_TOP - 1, C.sweat)
+  } else if (act === 'sleep') {
     for (const lag of [0, 12]) {
       const age = (t + lag) % 24
 
@@ -729,18 +991,42 @@ const leadSprite = (frame: number, act: LeadAct, site: Site): Canvas => {
   return c
 }
 
+// What the lead does on this frame, and since when: a goodbye on its own
+// site, a nap in the band, a question or a flinch, else its own act.
+const leadAct = (frame: number, site: Site): { act: Act; t: number } => {
+  const bye = s.goodbye
+
+  if (site === 'goodbye' && bye !== undefined) {
+    return { act: bye.kind, t: frame - bye.at }
+  }
+
+  if (site === 'band' && !lead.isResting) {
+    return { act: 'sleep', t: frame - lead.actAt }
+  }
+
+  if (s.asking.size > 0) {
+    return { act: 'ask', t: frame - s.askAt }
+  }
+
+  if (frame - s.oopsAt < OOPS_TICKS) {
+    return { act: 'oops', t: frame - s.oopsAt }
+  }
+
+  return { act: lead.act, t: frame - lead.actAt }
+}
+
 const drawLead = (c: Canvas, frame: number, x0: number, site: Site) => {
-  // In the band while Claude still works elsewhere, it naps.
-  const act = site === 'band' && !lead.isResting ? 'sleep' : lead.act
-  const art = leadSprite(frame, act, site)
+  const { act, t } = leadAct(frame, site)
+  const art = leadSprite(frame, act, t, site)
   const isFlipped = act === 'turn'
 
   for (let y = 0; y < H; y += 1) {
     for (let x = 0; x < LEAD_W; x += 1) {
       const color = art.px[y * LEAD_W + x] ?? NONE
 
+      // A turn flips the lead itself, not what stands in front of it.
       if (color !== NONE) {
-        plot(c, x0 + (isFlipped ? LEAD_W - 1 - x : x), y, color)
+        plot(c, x0 + (isFlipped && x < SPRITE_W ? SPRITE_W - 1 - x : x), y, color)
       }
     }
   }
@@ -1035,34 +1321,38 @@ const layout = (site: Site, columns: number | undefined): Mount => {
   return { site, key: site === 'spinner' ? 'critter' : 'crew', slots, more, width: x + LEAD_W, denied: 0 }
 }
 
-// ----------------------------------------------------------------- corner ---
-
-// The engine has no overlay slot at the top of the screen, so the crew is
-// drawn from the working row with a negative `top`: the row's distance from
-// the top, which is the terminal's height less the rows under it (the prompt
-// box, its hint line and the footer). Tune this one number if the crew sits
-// a row too low (lower it) or loses its top off the screen (raise it).
-const ROWS_BELOW_SPINNER = 6
-const MIN_ROWS_FOR_CORNER = 14
-
-// Fullscreen only: the inline layout has no fixed top to pin to, so there the
-// crew stands on the working label's row instead.
-const cornerOffset = (viewport?: { rows?: number; isFullscreen?: boolean }): number => {
-  const rows = viewport?.rows
-
-  if (viewport?.isFullscreen !== true || rows === undefined || rows < MIN_ROWS_FOR_CORNER) {
-    return -(ROWS - 1)
-  }
-
-  return -(rows - 1 - ROWS_BELOW_SPINNER)
-}
-
 // ------------------------------------------------------------------ timer ---
 
 const stop = () => {
   s.timer?.cancel()
   s.timer = null
   s.idle = 0
+  s.goodbye = undefined // nothing drew it: it is not played late
+}
+
+// Every drawing asks again: the working row, the band, the closing line.
+const redraw = ($: EngineInterface) => {
+  try {
+    $.ui.invalidate('ui.render')
+  } catch {
+    // Drawn at the next change instead.
+  }
+}
+
+const endGoodbye = ($: EngineInterface) => {
+  const bye = s.goodbye
+
+  if (bye === undefined) {
+    return
+  }
+
+  s.goodbye = undefined
+
+  if (bye.requestId !== undefined) {
+    s.mounted.delete(bye.requestId)
+  }
+
+  redraw($)
 }
 
 const step = async ($: EngineInterface) => {
@@ -1075,6 +1365,19 @@ const step = async ($: EngineInterface) => {
   try {
     s.frame += 1
     advance(s.frame)
+
+    const bye = s.goodbye
+
+    if (bye !== undefined) {
+      const age = s.frame - bye.at
+
+      if (age >= GOODBYE_TICKS) {
+        endGoodbye($)
+      } else if (age === CLAIM_TICKS && bye.requestId === undefined) {
+        // No closing line drew it: the band above the prompt does.
+        s.isDirty = true
+      }
+    }
 
     for (const m of [...s.crew.values()]) {
       const flash = m.kind === 'shell' && m.outcome !== 'stop' ? FLASH_TICKS : 0
@@ -1283,28 +1586,134 @@ const noteTool = ($: EngineInterface, tool: string, response: unknown) => {
   }
 }
 
-// Tool rows seen running, by render id. Only a call watched from its start
-// brings a newcomer, so the old rows of a resumed transcript bring nobody.
-const runningRows = new Set<string>()
+// What the lead holds while a tool runs.
+const TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
+  Grep: 'search',
+  Glob: 'search',
+  Read: 'search',
+  LS: 'search',
+  ToolSearch: 'search',
+  Edit: 'edit',
+  MultiEdit: 'edit',
+  Write: 'edit',
+  NotebookEdit: 'edit',
+  WebFetch: 'web',
+  WebSearch: 'web',
+  Bash: 'shell',
+  PowerShell: 'shell',
+}
 
-// A tool row in the transcript, drawn again as its call resolves.
+// The latest tool still running that the lead has a prop for, or the one it
+// put down a moment ago.
+const currentTool = (): ToolKind | undefined => {
+  let kind: ToolKind | undefined
+
+  for (const k of s.tools.values()) {
+    if (k !== undefined) {
+      kind = k
+    }
+  }
+
+  if (kind === undefined && s.held !== undefined && s.frame < s.held.until) {
+    kind = s.held.kind
+  }
+
+  return kind
+}
+
+const QUESTION_KEY = 'question' // the AskUserQuestion dialog, in s.asking
+
+// A tool row in the transcript, drawn again as its call resolves. Only a call
+// watched from its start counts, so the old rows of a resumed transcript
+// bring nobody and startle nobody.
 const watchRow = (
   $: EngineInterface,
   rowId: string,
   tool: string,
   isRunning: boolean,
+  isFailed: boolean,
   output: unknown,
 ) => {
   if (isRunning) {
-    runningRows.add(rowId)
+    if (!s.tools.has(rowId)) {
+      const kind = TOOL_KINDS[tool]
+      s.tools.set(rowId, kind)
+
+      // A new prop: the lead picks it up at once.
+      if (kind !== undefined && !lead.isResting) {
+        lead.act = 'tool'
+        lead.actAt = s.frame
+        lead.actUntil = s.frame + between(30, 70)
+      }
+    }
 
     return
   }
 
-  if (runningRows.delete(rowId)) {
-    noteTool($, tool, output)
+  const kind = s.tools.get(rowId)
+
+  if (!s.tools.delete(rowId)) {
+    return
   }
+
+  if (kind !== undefined) {
+    s.held = { kind, until: s.frame + HOLD_TICKS }
+  }
+
+  s.asking.delete(rowId)
+
+  if (tool === 'AskUserQuestion') {
+    s.asking.delete(QUESTION_KEY)
+  }
+
+  if (isFailed) {
+    s.oopsAt = s.frame
+    start($)
+  }
+
+  noteTool($, tool, output)
 }
+
+// A call waits on the person: the lead holds up a "?" until it runs or ends.
+const ask = ($: EngineInterface, id: string) => {
+  if (s.asking.has(id)) {
+    return
+  }
+
+  if (s.asking.size === 0) {
+    s.askAt = s.frame
+  }
+
+  s.asking.set(id, s.frame)
+  start($)
+}
+
+const GOODBYES: Readonly<Record<string, Goodbye>> = {
+  answer: 'cheer',
+  aborted: 'dizzy',
+  error: 'slump',
+  refusal: 'slump',
+}
+
+// The turn ended: the lead says goodbye on the turn's closing line ("Baked
+// for 3s"), or in the band if no closing line shows up.
+const sayGoodbye = ($: EngineInterface, reason: string) => {
+  if (s.isHidden) {
+    if (s.crew.size === 0) {
+      stop()
+    }
+
+    return
+  }
+
+  s.goodbye = { kind: GOODBYES[reason] ?? 'cheer', at: s.frame, requestId: undefined }
+  start($)
+  redraw($) // the closing line may be drawn already
+}
+
+// Closing lines seen, by render id, with the tick each was first drawn on: a
+// line drawn again as it scrolls is never the turn that just ended.
+const closings = new Map<string, number>()
 
 const statusOutcome = (status: string): Outcome =>
   status === 'completed' ? 'ok' : status === 'failed' ? 'fail' : 'stop'
@@ -1439,6 +1848,9 @@ export const register: Register = on => {
   on('turn.start', ($, e, next) => {
     quietly(() => {
       if (e.agentId === undefined) {
+        endGoodbye($)
+        s.asking.clear()
+        s.oopsAt = -Infinity
         start($)
       } else {
         join($, e.agentId, 'agent')
@@ -1454,8 +1866,11 @@ export const register: Register = on => {
 
       if (m !== undefined) {
         doneAgent($, m)
-      } else if (e.agentId === undefined && s.crew.size === 0) {
-        stop()
+      } else if (e.agentId === undefined) {
+        s.asking.clear()
+        s.tools.clear()
+        s.held = undefined
+        sayGoodbye($, e.reason)
       }
     })
 
@@ -1470,7 +1885,14 @@ export const register: Register = on => {
   // task stopped. The row is kept as the engine draws it.
   on('ui.render', { component: 'ToolUse' }, ($, e, next) => {
     quietly(() =>
-      watchRow($, e.props.tool_use_id, e.props.tool, e.props.isRunning, e.props.output),
+      watchRow(
+        $,
+        e.props.tool_use_id,
+        e.props.tool,
+        e.props.isRunning,
+        e.props.isErrored && !e.props.isInterrupted,
+        e.props.output,
+      ),
     )
 
     return next(e)
@@ -1481,11 +1903,87 @@ export const register: Register = on => {
     quietly(() => {
       e.props.calls.forEach((call, i) => {
         const rowId = call.tool_use_id ?? `${e.requestId}:${i}`
-        watchRow($, rowId, call.tool, call.isRunning, call.output)
+        watchRow($, rowId, call.tool, call.isRunning, call.isErrored && !call.isInterrupted, call.output)
       })
     })
 
     return next(e)
+  })
+
+  // A call put to the person: a permission prompt, or the model's question.
+  // Only watched: the verdict passes on as it came.
+  on('tool.check', async ($, e, next) => {
+    const verdict = await next(e)
+
+    quietly(() => {
+      if (verdict.decision === 'ask' && e.tool_use_id !== undefined) {
+        ask($, e.tool_use_id)
+      }
+    })
+
+    return verdict
+  })
+
+  // Allowed after all: it runs.
+  on('tool.run', ($, e, next) => {
+    quietly(() => {
+      if (e.tool_use_id !== undefined) {
+        s.asking.delete(e.tool_use_id)
+      }
+    })
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'AskUserQuestion' }, ($, e, next) => {
+    quietly(() => ask($, QUESTION_KEY))
+
+    return next(e)
+  })
+
+  // The turn's closing line ("Baked for 3s"): the lead says goodbye standing
+  // on its right end, then the line is drawn bare again.
+  on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
+    const line = await next(e)
+
+    if (!closings.has(e.requestId)) {
+      closings.set(e.requestId, s.frame)
+    }
+
+    const bye = s.goodbye
+
+    if (e.surface !== 'terminal' || bye === undefined || e.props.isExpanded === true) {
+      return line
+    }
+
+    if (bye.requestId === undefined) {
+      const firstAt = closings.get(e.requestId) ?? s.frame
+
+      if (firstAt < bye.at - CLAIM_TICKS || s.frame - bye.at >= CLAIM_TICKS) {
+        return line
+      }
+
+      bye.requestId = e.requestId
+    }
+
+    if (bye.requestId !== e.requestId) {
+      return line
+    }
+
+    const mount: Mount = { site: 'goodbye', key: 'goodbye', slots: [], more: 0, width: LEAD_W, denied: 0 }
+    s.mounted.set(e.requestId, mount)
+    start($)
+
+    const { Box, Raster } = $.ui.resolve(e)
+
+    return (
+      <Box>
+        {line}
+        <Box position="absolute" right={0} top={-(ROWS - 1)}>
+          <Raster key="goodbye" columns={LEAD_W} rows={ROWS} cells={toCells(scene(s.frame, mount))} />
+        </Box>
+      </Box>
+    )
   })
 
   // A background task's notification row: an ending, or a monitor's event.
@@ -1501,8 +1999,9 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The row that carries Claude's own "working" label: keep it whole, and
-  // hang the crew over its empty right end.
+  // The row that carries Claude's own "working" label, just above the prompt:
+  // keep it whole, and stand the crew on its empty right end, where it naps
+  // between turns and says goodbye after them.
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
     if (e.surface !== 'terminal' || s.isHidden) {
       s.mounted.delete(e.requestId)
@@ -1522,7 +2021,7 @@ export const register: Register = on => {
     return (
       <Box>
         {label}
-        <Box position="absolute" right={0} top={cornerOffset(e.viewport)}>
+        <Box position="absolute" right={0} top={-(ROWS - 1)}>
           <Raster
             key={mount.key}
             columns={mount.width}
@@ -1537,12 +2036,14 @@ export const register: Register = on => {
   // Between turns, while background work goes on: the crew in the band above
   // the prompt, the lead asleep at its end.
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    const bye = s.goodbye
+    const isGoodbye = bye !== undefined && bye.requestId === undefined && s.frame - bye.at >= CLAIM_TICKS
     const isShown =
       e.surface === 'terminal' &&
       !s.isHidden &&
       !e.props.isWorking &&
       !e.props.hasSurvey &&
-      s.crew.size > 0
+      (s.crew.size > 0 || isGoodbye)
 
     if (!isShown) {
       s.mounted.delete(e.requestId)
@@ -1550,7 +2051,7 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const mount = layout('band', e.props.bodyColumns)
+    const mount = layout(isGoodbye ? 'goodbye' : 'band', e.props.bodyColumns)
     s.mounted.set(e.requestId, mount)
     start($)
 

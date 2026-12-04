@@ -30,6 +30,8 @@ const BAND = {
 const SLOT = 6
 // A tick's worth of milliseconds, rounded up.
 const TICK = 70
+// Long enough for the goodbye after a turn, its walk-off included.
+const BYE = 50 * TICK
 // Long enough for a finished shell's flash and any leaver's puff.
 const GONE = 20 * TICK
 
@@ -39,6 +41,7 @@ const GONE = 20 * TICK
 const engine = (on: On, agents: { id: string; status: string }[] = []) => {
   const clock = mock.clock(on)
   const blits: string[] = []
+  const frames = new Map<string, string>() // the last cells blitted, by key
 
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -48,6 +51,7 @@ const engine = (on: On, agents: { id: string; status: string }[] = []) => {
   on('ui.blit', (_, e) => {
     if ('cells' in e) {
       blits.push(e.key)
+      frames.set(e.key, e.cells)
     }
 
     return { value: {} }
@@ -56,8 +60,27 @@ const engine = (on: On, agents: { id: string; status: string }[] = []) => {
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
 
-  return { clock, blits }
+  return { clock, blits, frames }
 }
+
+// The colours a drawing's cells paint, foreground and background.
+const colorsOf = (cells: string | undefined): Set<number> => {
+  const bytes = Uint8Array.from(atob(cells ?? ''), ch => ch.charCodeAt(0))
+  const words = new Uint32Array(bytes.buffer)
+  const colors = new Set<number>()
+
+  for (let i = 0; i < words.length; i += 3) {
+    colors.add(words[i + 1] ?? 0)
+    colors.add(words[i + 2] ?? 0)
+  }
+
+  return colors
+}
+
+// Colours that only the lead's reactions paint.
+const LENS = 0xbfe3ff // the magnifier
+const SWEAT = 0x7cc4f0 // a flinch's sweat drop
+const ASKING = [0xffd166, 0xfff3c4] // the "?"
 
 // A tool call's row in the transcript: drawn while it runs, then again with
 // its result.
@@ -74,6 +97,45 @@ const runTool = async ($: Engine, rowId: string, tool: string, input: unknown, o
   await row.redraw({ tool, input, isRunning: false, ...flags, output })
   await row.unmount()
 }
+
+// A tool call's row while it runs; `end` draws it again, resolved.
+const openTool = async ($: Engine, rowId: string, tool: string, input: unknown) => {
+  const flags = { tool_use_id: rowId, isInterrupted: false }
+  const row = await $.ui.mount({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolUse',
+    requestId: rowId,
+    props: { tool, input, isRunning: true, isErrored: false, ...flags },
+  })
+
+  return {
+    end: async (output: unknown, isErrored = false) => {
+      await row.redraw({ tool, input, isRunning: false, isErrored, ...flags, output })
+      await row.unmount()
+    },
+  }
+}
+
+// The turn's closing line ("Baked for 3s").
+const closing = ($: Engine, requestId: string) =>
+  $.ui.mount({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'TurnDuration',
+    requestId,
+    props: { word: 'Baked', durationMs: 3000 },
+  })
+
+// The main turn ends, answered or stopped.
+const endTurn = ($: Engine, reason: 'answer' | 'aborted' = 'answer') =>
+  $.turn.complete({
+    answer: 'done',
+    durationMs: 3000,
+    isAborted: reason === 'aborted',
+    turnId: 'main-turn',
+    reason,
+  })
 
 // A background task's notification row.
 const notify = async ($: Engine, rowId: string, id: string, status?: string) => {
@@ -424,4 +486,120 @@ test('a new session is not hidden by the choice of another', async ($, on) => {
 
   expect(await fresh.find({ key: 'critter' })).toBeDefined()
   await fresh.unmount()
+})
+
+test('while Grep runs the lead holds a magnifier, and puts it down after', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  const grep = await openTool($, 'tu-g', 'Grep', { pattern: 'queue' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(LENS)).toBe(true)
+
+  // Kept in hand a moment, so a quick search still shows.
+  await grep.end({ filenames: [], numFiles: 0 })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(LENS)).toBe(true)
+
+  await clock.advance(20 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(LENS)).toBe(false)
+  await ui.unmount()
+})
+
+test('a failed tool call makes the lead flinch for a moment', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  const bash = await openTool($, 'tu-e', 'Bash', { command: 'npm test' })
+  await bash.end({ stdout: '', stderr: 'failed', interrupted: false }, true)
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(SWEAT)).toBe(true)
+
+  await clock.advance(30 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(SWEAT)).toBe(false)
+  await ui.unmount()
+})
+
+test('a call waiting on the person brings up a "?" until it resolves', async ($, on) => {
+  const { clock, frames } = engine(on)
+  on('tool.check', () => ({ decision: 'ask' }))
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  const isAsking = () => ASKING.some(color => colorsOf(frames.get('critter')).has(color))
+
+  await clock.advance(3 * TICK)
+
+  expect(isAsking()).toBe(false)
+
+  await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf build' }, tool_use_id: 'tu-q' })
+  await clock.advance(3 * TICK)
+
+  expect(isAsking()).toBe(true)
+
+  const bash = await openTool($, 'tu-q', 'Bash', { command: 'rm -rf build' })
+  await bash.end({ stdout: '', stderr: '', interrupted: false })
+  await clock.advance(3 * TICK)
+
+  expect(isAsking()).toBe(false)
+  await ui.unmount()
+})
+
+test('when the turn ends the lead says goodbye on its closing line, then leaves it bare', async ($, on) => {
+  const { clock } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await clock.advance(3 * TICK)
+  await ui.unmount()
+
+  await endTurn($)
+  const line = await closing($, 'line-1')
+
+  expect(await line.find({ key: 'goodbye' })).toBeDefined()
+  expect(await line.find({ type: 'Text', text: /Sauteing/ })).toBeDefined()
+
+  await clock.advance(BYE)
+
+  expect(await line.find({ key: 'goodbye' })).toBeUndefined()
+  await line.unmount()
+})
+
+test('an old closing line brings no goodbye; the band above the prompt plays it', async ($, on) => {
+  const { clock } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  const old = await closing($, 'line-old')
+  await clock.advance(20 * TICK)
+  await ui.unmount()
+
+  await endTurn($, 'aborted')
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await clock.advance(2 * TICK)
+
+  expect(await old.find({ key: 'goodbye' })).toBeUndefined()
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+
+  await clock.advance(10 * TICK)
+
+  expect(await band.find({ key: 'crew' })).toBeDefined()
+
+  await clock.advance(BYE)
+
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+  await band.unmount()
+  await old.unmount()
+})
+
+test('a hidden crew says no goodbye', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+  await critter($, 'off')
+  await endTurn($)
+  const line = await closing($, 'line-h')
+  await clock.advance(2 * TICK)
+
+  expect(await line.find({ key: 'goodbye' })).toBeUndefined()
+
+  await critter($, 'on')
+  await line.unmount()
 })

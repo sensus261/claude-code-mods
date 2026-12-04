@@ -5,7 +5,7 @@ Two small mods for the Claude Code terminal UI, and a workflow toolkit. Install 
 | Plugin | What it does |
 | --- | --- |
 | `usage-meter` | A row above the prompt with your session (5h) and weekly plan usage as bars, with the time until each resets. `/limits` opens a pane with pace, a hit-the-limit forecast, context and session cost. |
-| `working-critter` | A tiny pixel crew trots at the top-right of the screen while Claude is working: the main critter leads, with one follower per running subagent, background shell and monitor. Terminal only. |
+| `working-critter` | A tiny pixel crew trots above the prompt while Claude is working: the main critter leads and reacts to what Claude does, with one follower per running subagent, background shell and monitor. Terminal only. |
 | `shipkit` | Your own `/<prefix>:*` workflow commands in any project (PRD → issue → PR / MR → checks → pre-merge review → ship, test playbooks, guided tours), forged from shared templates plus a profile scanned from the repo. `/shipkit:forge` installs or re-syncs them, committed or hidden from git; `/shipkit:harvest` brings improvements back. GitHub and GitLab. See [plugins/shipkit](plugins/shipkit/README.md). |
 
 ## usage-meter
@@ -20,14 +20,21 @@ Two small mods for the Claude Code terminal UI, and a workflow toolkit. Install 
 
 ## working-critter
 
-`working-critter` pins to the top-right in fullscreen mode (`"tui": "fullscreen"`). In the inline layout it stands on the working label's row instead. Its crew:
+`working-critter` stands at the right end of the row with Claude's working label, just above the prompt. Its crew:
 
-- **Main critter**: runs, dashes, hops, looks around, waves and turns back to check on its crew, picked at random. Thought dots while Claude thinks, sparks while a tool runs.
+- **Main critter**: a small orange critter with pointy ears, a swishing tail and big shiny eyes. It runs, dashes, hops, looks around, waves and turns back to check on its crew, picked at random. Thought dots while Claude thinks, sparks while a tool runs.
 - **Subagents**: a smaller critter each, in its own color. It walks, hops, cheers or carries a box, and taps its foot while it waits.
 - **Background shells**: a little terminal on legs typing output. When the command ends it flashes green or red, then goes up in a puff.
 - **Monitors**: an eye-bot that scans side to side. Its antenna flashes and it hops when the monitor reports an event.
 
 Newcomers drop in from above. Between turns, while background work is still running, the crew moves to a band above the prompt and the main critter sleeps beside it.
+
+The main critter also reacts to what Claude does:
+
+- **While a tool runs** it holds a prop: a magnifier for Grep, Glob and Read, a pencil for Edit and Write, a globe for WebFetch and WebSearch, a little keyboard for Bash.
+- **When a call waits on you**, a permission prompt or a question, it holds up a "?" and waves at you.
+- **When a tool call fails** it flinches, with a sweat drop and a "!".
+- **When the turn ends** it says goodbye on the "Baked for…" line, then walks off: a cheer with confetti and a heart when Claude answered, a dizzy spell after Esc, a slump under a rain cloud after an error.
 
 In a small window, type `/critter` to hide the crew for the rest of the session, and `/critter` again to bring it back (`/critter off` and `/critter on` set it outright). It works mid-turn and stays hidden through a plugin reload. New sessions start with the crew shown.
 
@@ -95,7 +102,3 @@ Saving a file reloads it. Check and test it:
 claude plugin validate plugins/usage-meter
 claude plugin test plugins/usage-meter
 ```
-
-## Tuning
-
-`working-critter`: if the critter sits a row too low, lower `ROWS_BELOW_SPINNER` in `plugins/working-critter/hooks/register.tsx`. If it loses its top half off the screen, raise it.
