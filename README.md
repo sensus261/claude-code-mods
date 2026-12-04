@@ -40,6 +40,8 @@ Hover over the crew for a card saying what Claude and each helper are on, with a
 
 In a small window, type `/critter` to hide the crew for the rest of the session, and `/critter` again to bring it back (`/critter off` and `/critter on` set it outright). It works mid-turn and stays hidden through a plugin reload. New sessions start with the crew shown.
 
+`/critter sound on` turns on tiny chiptune sounds: a chirp when you pet it, a fanfare when a turn is answered, a sad two-note when something fails, a rising chime when Claude waits on you, a pop when a helper drops in. At most one every 2 seconds. The choice holds for every session after; `/critter sound off` mutes them. They play on macOS; elsewhere the terminal has no player and stays quiet. The clips are made by `node plugins/working-critter/sounds/make.mjs`.
+
 While Claude works, left to right: a monitor, a background shell, two subagents and the main critter. Here the monitor reports an event, the shell finishes (green flash, then a puff) and a new one drops in.
 
 ![working-critter: the crew in the top-right corner while Claude works, animated](docs/images/working-critter.svg)

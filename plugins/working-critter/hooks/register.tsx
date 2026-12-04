@@ -280,6 +280,8 @@ const s = {
   askAt: 0,
   oopsAt: -Infinity,
   petAt: -Infinity,
+  isSoundOn: false, // `/critter sound on`, kept between sessions
+  soundAt: -Infinity,
   pets: [] as number[], // the ticks of the latest pets
   // The goodbye after a turn, and the closing line it plays on once found.
   goodbye: undefined as { kind: Goodbye; at: number; requestId: string | undefined } | undefined,
@@ -1520,6 +1522,7 @@ const join = ($: EngineInterface, id: string, kind: Kind, label?: string) => {
   })
   s.isDirty = true
   start($)
+  chirp($, 'pop')
 }
 
 const leave = ($: EngineInterface, id: string, outcome: Outcome) => {
@@ -1725,6 +1728,7 @@ const watchRow = (
   if (isFailed) {
     s.oopsAt = s.frame
     start($)
+    chirp($, 'oops')
   }
 
   noteTool($, tool, input, output)
@@ -1738,6 +1742,7 @@ const ask = ($: EngineInterface, id: string) => {
 
   if (s.asking.size === 0) {
     s.askAt = s.frame
+    chirp($, 'ask')
   }
 
   s.asking.set(id, s.frame)
@@ -1762,8 +1767,10 @@ const sayGoodbye = ($: EngineInterface, reason: string) => {
     return
   }
 
-  s.goodbye = { kind: GOODBYES[reason] ?? 'cheer', at: s.frame, requestId: undefined }
+  const kind = GOODBYES[reason] ?? 'cheer'
+  s.goodbye = { kind, at: s.frame, requestId: undefined }
   start($)
+  chirp($, kind === 'slump' ? 'oops' : kind)
   redraw($) // the closing line may be drawn already
 }
 
@@ -1796,6 +1803,56 @@ const noteTask = ($: EngineInterface, id: string, status: string | undefined) =>
     m.alertAt = s.frame
     start($)
   }
+}
+
+// ------------------------------------------------------------------ sound ---
+
+// Tiny chiptune clips (sounds/*.wav, made by sounds/make.mjs), off until
+// `/critter sound on`, which holds for every session after. One at a time,
+// at most every 2 s, never while the crew is hidden. macOS plays them; a
+// terminal elsewhere has no player and stays quiet.
+type Sound = 'pet' | 'cheer' | 'oops' | 'pop' | 'ask' | 'dizzy'
+
+const SOUND_KEY = 'sound'
+const SOUND_GAP_TICKS = 30
+const SOUND_GAIN = 0.5
+
+const chirp = ($: EngineInterface, sound: Sound) => {
+  if (!s.isSoundOn || s.isHidden || s.frame - s.soundAt < SOUND_GAP_TICKS) {
+    return
+  }
+
+  s.soundAt = s.frame
+
+  try {
+    $.audio.play({ asset: `sounds/${sound}.wav` }, { gain: SOUND_GAIN }).catch(() => {
+      // No player here: quiet.
+    })
+  } catch {
+    // No sound here: quiet.
+  }
+}
+
+const readSound = async ($: EngineInterface) => {
+  try {
+    s.isSoundOn = (await $.store.get(SOUND_KEY)) === true
+  } catch {
+    // No store here: quiet, as by default.
+  }
+}
+
+const setSound = async ($: EngineInterface, isOn: boolean) => {
+  s.isSoundOn = isOn
+  s.soundAt = -Infinity
+
+  try {
+    await $.store.set(SOUND_KEY, isOn)
+  } catch {
+    // Not kept: this session still has the choice until a reload.
+  }
+
+  // A sample, so the person hears what they turned on.
+  chirp($, 'pet')
 }
 
 // ----------------------------------------------------------------- toggle ---
@@ -1844,7 +1901,8 @@ const setHidden = async ($: EngineInterface, isHidden: boolean) => {
 }
 
 const USAGE =
-  'Usage: /critter [on|off|pet]. With no argument it toggles the critter for this session; pet pets it.'
+  'Usage: /critter [on|off|pet|sound [on|off]]. With no argument it toggles the critter for ' +
+  'this session; pet pets it; sound turns its sounds on or off.'
 
 // A pet: a happy wiggle and hearts. Between turns the lead comes out in the
 // band for it.
@@ -1853,11 +1911,27 @@ const pet = ($: EngineInterface) => {
   s.petAt = s.frame
   start($)
   redraw($)
+  chirp($, s.pets.length >= FUSS_PETS ? 'dizzy' : 'pet')
 }
 
 const toggle = async ($: EngineInterface, args: string): Promise<{ text: string }> => {
-  const word = args.trim().toLowerCase()
+  const [word = '', option = '', ...rest] = args.trim().toLowerCase().split(/\s+/)
   let isHidden: boolean
+
+  if (word === 'sound' && rest.length === 0 && (option === '' || option === 'on' || option === 'off')) {
+    const isOn = option === '' ? !s.isSoundOn : option === 'on'
+    await setSound($, isOn)
+
+    return {
+      text: isOn
+        ? 'Critter sounds on, in every session. /critter sound off mutes them.'
+        : 'Critter sounds off.',
+    }
+  }
+
+  if (option !== '') {
+    return { text: USAGE }
+  }
 
   if (word === 'pet') {
     if (s.isHidden) {
@@ -1999,7 +2073,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'critter',
         description: 'Show or hide the working critter for this session',
-        argumentHint: '[on|off|pet]',
+        argumentHint: '[on|off|pet|sound]',
         immediate: true,
       })
     } catch {
@@ -2007,6 +2081,7 @@ export const register: Register = on => {
     }
 
     await readHidden($)
+    await readSound($)
 
     return next(e)
   })

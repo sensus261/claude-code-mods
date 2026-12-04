@@ -668,3 +668,69 @@ test('/critter pet between turns brings the lead out in the band for a moment', 
   expect(await band.find({ key: 'crew' })).toBeUndefined()
   await band.unmount()
 })
+
+// The clips the mod plays, by asset.
+const speaker = (on: On) => {
+  const played: string[] = []
+
+  on('audio.play', (_, e) => {
+    if ('asset' in e.clip && e.clip.asset !== undefined) {
+      played.push(e.clip.asset)
+    }
+
+    return { value: undefined }
+  })
+
+  return { played }
+}
+
+test('sounds stay off until /critter sound on, then a pet chirps', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  const { played } = speaker(on)
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+  await clock.advance(3 * TICK)
+
+  expect(played).toEqual([])
+
+  const answer = await critter($, 'sound on')
+
+  expect(answer.text).toMatch(/sounds on/)
+  expect(played).toEqual(['sounds/pet.wav']) // a sample
+
+  await clock.advance(40 * TICK)
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+
+  expect(played).toEqual(['sounds/pet.wav', 'sounds/pet.wav'])
+
+  await critter($, 'sound off')
+  await clock.advance(40 * TICK)
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+
+  expect(played).toHaveLength(2)
+  await clock.advance(30 * TICK)
+  await ui.unmount()
+})
+
+test('sounds turned on hold in the next session, and a turn ends with a cheer', async ($, on) => {
+  engine(on)
+  session(on, 'session-3', { sound: true })
+  const { played } = speaker(on)
+  await $.session.start(START)
+  await endTurn($)
+
+  expect(played).toEqual(['sounds/cheer.wav'])
+})
+
+test('/critter sound with a word it does not know says how to use it', async ($, on) => {
+  engine(on)
+  session(on, SESSION)
+  const { played } = speaker(on)
+  await $.session.start(START)
+  const answer = await critter($, 'sound loud')
+
+  expect(answer.text).toMatch(/Usage/)
+  expect(played).toEqual([])
+})
