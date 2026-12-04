@@ -13,7 +13,7 @@ import type { EngineInterface, Register } from 'claude-code'
 // repainted with $.ui.blit).
 // ---------------------------------------------------------------------------
 
-const ROWS = 3 // terminal rows
+const ROWS = 5 // terminal rows: the lead's 4, and 1 above it for hops and pop-ups
 const H = ROWS * 2 // pixel rows
 const GROUND = H - 1 // the pixel row the feet stand on
 const TICK_MS = 66 // ~15 fps
@@ -31,7 +31,7 @@ const MAX_HELPERS = 8
 
 // Widths, in pixels (= terminal columns).
 const LANE = 3 // speed lines run here, behind the crew
-const LEAD_W = 7
+const LEAD_W = 10 // the lead's 9, and a column in front of it for thought dots and sparks
 const HELPER_W = 5
 const GAP = 1
 const MORE_W = 4 // the "..." standing in for helpers past the cap
@@ -41,6 +41,12 @@ const C = {
   light: 0xf0a283,
   shade: 0xb35a3d,
   eye: 0x2a1a15,
+  shine: 0xfff6ee,
+  ear: 0xf5b3c0, // the pink inside an ear
+  mouth: 0x5a2418,
+  tongue: 0xc4505e,
+  blush: 0xea8e84,
+  glow: 0xf7a1a8, // the blush when it is happy
   trail: [0xd97757, 0x9a5640, 0x5e3c30],
   dust: 0x8a7a70,
   puff: [0xe6e1dc, 0xb8b2ac, 0x7d7873],
@@ -282,7 +288,7 @@ const chooseLead = (frame: number, isResting: boolean) => {
   const span: Record<LeadAct, () => number> = {
     run: () => between(30, 80),
     dash: () => between(20, 40),
-    hop: () => HOP.length * between(1, 3),
+    hop: () => LEAP.length * between(1, 2),
     look: () => between(18, 32),
     turn: () => between(16, 28),
     wave: () => between(15, 24),
@@ -380,13 +386,41 @@ const advance = (frame: number) => {
 
 // ----------------------------------------------------------------- scene ---
 
-const HOP = [0, -1, -2, -2, -2, -1, 0] as const
 const SMALL_HOP = [0, -1, -2, -1, 0, 0] as const
 
-// The lead, 7 x 3: l light, b body; eyes and limbs are drawn apart.
-const LEAD = ['.lbbbb.', '.bbbbb.', '.bbbbb.']
-// A subagent, 5 x 2: e eye, l light, b body.
-const MINI = ['.ele.', '.bbb.']
+// The lead's hop, frame by frame: it crouches, stretches on the way up, and
+// squashes where it lands.
+const LEAP = [
+  { dy: 0, sq: 1 },
+  { dy: 0, sq: -1 },
+  { dy: -1, sq: -1 },
+  { dy: -2, sq: 0 },
+  { dy: -2, sq: 0 },
+  { dy: -1, sq: 0 },
+  { dy: 0, sq: 1 },
+  { dy: 0, sq: 1 },
+  { dy: 0, sq: 0 },
+  { dy: 0, sq: 0 },
+] as const
+const LANDING = 6 // the LEAP frame its feet touch down on
+
+// The lead, 9 x 8 facing right: B body, I the pink inside an ear. Its ear
+// tips, face, arm, feet and tail are drawn apart, so each can move on its own.
+const LEAD = ['.........', '.BI...IB.', '.BBBBBBB.', '.BBBBBBB.', '.BBBBBBB.', '..BBBBB..', '..BBBBB..']
+const LEAD_TOP = GROUND - 7 // the pixel row its ear tips stand on
+const EARS = [1, 7] // the ear tips' columns, on the top row
+const EYES = [2, 5] // each 2 x 2 eye's left column, on rows 3 and 4
+const MOUTH = [4, 5] as const
+const CHEEKS = [2, 6] // on row 5
+const ARM = { rest: [7, 5], up: [8, 3], high: [8, 2] } as const
+const FEET = [3, 5]
+const TAIL = [
+  [[1, 6], [0, 5], [0, 4]],
+  [[1, 6], [0, 6], [0, 5]],
+] as const
+
+// A subagent, 5 x 4: e ear tips, b body, k eyes; arms and legs drawn apart.
+const MINI = ['e...e', 'bbbbb', 'bkbkb', '.bbb.']
 // A background shell, 5 x 3: f frame; its screen is drawn apart.
 const BOX = ['fffff', 'f...f', 'fffff']
 // A monitor, 5 x 4: a antenna, p shell; its eye is drawn apart.
@@ -434,115 +468,280 @@ const dust = (c: Canvas, left: number, right: number) => {
   plot(c, right, GROUND, C.dust)
 }
 
-const drawLead = (c: Canvas, frame: number, x0: number, site: Site) => {
+type Eyes = 'open' | 'left' | 'right' | 'up' | 'blink' | 'sleep' | 'happy'
+type Mouth = 'smile' | 'open' | 'none'
+type Arm = 'rest' | 'swing' | 'up' | 'high' | 'wave'
+type Feet = 'stand' | 'left' | 'right' | 'splay' | 'none'
+
+// How the lead holds itself on one frame of an act.
+type Pose = {
+  dy: number
+  sq: number // 1 squashes the head down onto the body, -1 stretches it up
+  lean: number // a dash leans the head forward
+  eyes: Eyes
+  mouth: Mouth
+  arm: Arm
+  feet: Feet
+  cheeks: number
+  isSplayed: boolean // the ears fly out, a beat behind the body
+  tailEvery: number // ticks between swishes
+  phase: number // the step of a trot
+}
+
+const leadPose = (frame: number, act: LeadAct): Pose => {
   const t = frame - lead.actAt
-  const act = site === 'band' && !lead.isResting ? 'sleep' : lead.act
-  const isRunning = act === 'run' || act === 'dash'
-  const phase = Math.floor(t / (act === 'dash' ? 1 : 3)) % 4
-  const isSitting = act === 'sleep' || act === 'peek'
-  const isFlipped = act === 'turn'
-
-  let lift = 0
-
-  if (act === 'hop') {
-    lift = HOP[t % HOP.length] ?? 0
+  const p: Pose = {
+    dy: 0,
+    sq: 0,
+    lean: 0,
+    eyes: 'open',
+    mouth: 'smile',
+    arm: 'rest',
+    feet: 'stand',
+    cheeks: C.blush,
+    isSplayed: false,
+    tailEvery: 5,
+    phase: 0,
   }
 
-  const top = GROUND - 3 + lift + (isSitting ? 1 : 0)
-  const at = (dx: number) => x0 + (isFlipped ? LEAD_W - 1 - dx : dx)
+  if (act === 'run' || act === 'dash') {
+    // A trot (left, both, right, both): up a pixel on each single foot.
+    const phase = Math.floor(t / (act === 'dash' ? 2 : 3)) % 4
+    p.phase = phase
+    p.feet = phase === 0 ? 'left' : phase === 2 ? 'right' : 'stand'
+    p.dy = phase % 2 === 0 ? -1 : 0
+    p.isSplayed = phase % 2 === 1
+    p.arm = 'swing'
+    p.tailEvery = act === 'dash' ? 1 : 2
+    p.lean = act === 'dash' ? 1 : 0
+  } else if (act === 'hop') {
+    const f = LEAP[t % LEAP.length] ?? LEAP[0]
+    p.dy = f.dy
+    p.sq = f.sq
+    p.feet = f.sq > 0 ? 'splay' : 'stand'
+    p.isSplayed = f.dy < 0
+    p.arm = f.dy < 0 ? 'up' : 'rest'
+    p.mouth = f.dy < 0 ? 'open' : 'smile'
+    p.tailEvery = 2
+  } else if (act === 'look') {
+    p.eyes = s.mode === 'thinking' ? 'up' : Math.floor(t / 8) % 2 === 0 ? 'left' : 'right'
+  } else if (act === 'turn') {
+    p.eyes = 'right' // drawn flipped: back at the crew
+    p.arm = 'wave'
+  } else if (act === 'wave') {
+    p.arm = 'wave'
+    p.mouth = 'open'
+    p.cheeks = C.glow
+  } else if (act === 'sleep') {
+    p.dy = 1
+    p.sq = frame % 32 < 16 ? 0 : 1 // breathing
+    p.feet = 'none'
+    p.eyes = 'sleep'
+    p.mouth = 'none'
+    p.tailEvery = 14
+  } else if (act === 'peek') {
+    p.dy = 1
+    p.feet = 'none'
+    p.eyes = 'left' // at the crew
+  } else if (act === 'stretch') {
+    p.sq = -1
+    p.arm = 'high'
+    p.eyes = 'happy'
+    p.mouth = 'open'
+    p.cheeks = C.glow
+  }
 
-  // A dash leans into it: the head a pixel ahead.
-  if (act === 'dash') {
-    sprite(c, [LEAD[0] ?? ''], x0 + 1, top, { l: C.light, b: C.body })
-    sprite(c, LEAD.slice(1), x0, top + 1, { l: C.light, b: C.body })
+  const isLooking = p.eyes === 'open' || p.eyes === 'left' || p.eyes === 'right'
+
+  if (isLooking && isBlinking(frame, lead.blinkAt)) {
+    p.eyes = 'blink'
+  }
+
+  return p
+}
+
+// Each 2 x 2 eye, row by row: open with a shine pixel, glancing, shut.
+const EYE_CELLS: Record<Exclude<Eyes, 'up'>, readonly [number, number, number, number]> = {
+  open: [C.shine, C.eye, C.eye, C.eye],
+  left: [C.eye, C.shine, C.eye, C.shine],
+  right: [C.shine, C.eye, C.shine, C.eye],
+  blink: [C.body, C.body, C.eye, C.eye],
+  sleep: [C.body, C.body, C.shade, C.shade],
+  happy: [C.eye, C.eye, C.body, C.body],
+}
+
+const drawEyes = (c: Canvas, x0: number, y0: number, eyes: Eyes) => {
+  for (const ex of EYES) {
+    // Looking up lifts the open eye a pixel.
+    const y = y0 + 3 - (eyes === 'up' ? 1 : 0)
+    const [a, b, d, e] = EYE_CELLS[eyes === 'up' ? 'open' : eyes]
+
+    plot(c, x0 + ex, y, a)
+    plot(c, x0 + ex + 1, y, b)
+    plot(c, x0 + ex, y + 1, d)
+    plot(c, x0 + ex + 1, y + 1, e)
+  }
+}
+
+// The lead in a canvas of its own, facing right, so a turn can flip it whole.
+const leadSprite = (frame: number, act: LeadAct, site: Site): Canvas => {
+  const c = canvas(LEAD_W)
+  const t = frame - lead.actAt
+  const p = leadPose(frame, act)
+  const y0 = LEAD_TOP + p.dy
+  const rowY = (r: number) => y0 + r + (r < 3 ? p.sq : 0)
+  const rowX = (r: number) => (r < 3 ? p.lean : 0)
+
+  // The tail, behind the body.
+  const tail = TAIL[Math.floor(frame / p.tailEvery) % TAIL.length] ?? TAIL[0]
+
+  tail.forEach(([tx, ty], i) => plot(c, tx, y0 + ty, i === tail.length - 1 ? C.light : C.shade))
+
+  // The body, bottom up, so a squash lays the head over the chest.
+  for (let r = LEAD.length - 1; r >= 0; r -= 1) {
+    const row = LEAD[r] ?? ''
+
+    for (let x = 0; x < row.length; x += 1) {
+      const color = row[x] === 'B' ? C.body : row[x] === 'I' ? C.ear : undefined
+
+      if (color === undefined) {
+        continue
+      }
+
+      plot(c, rowX(r) + x, rowY(r), color)
+
+      // A stretch opens a gap under the head: the neck fills it.
+      if (p.sq < 0 && r === 2) {
+        plot(c, x, y0 + r, color)
+      }
+    }
+  }
+
+  // A squash spreads the bottom wider; a stretch draws it in.
+  if (p.sq > 0) {
+    plot(c, 1, y0 + 6, C.body)
+    plot(c, 7, y0 + 6, C.body)
+  } else if (p.sq < 0) {
+    plot(c, 2, y0 + 6, NONE)
+    plot(c, 6, y0 + 6, NONE)
+  }
+
+  EARS.forEach((ex, i) => {
+    const fling = p.isSplayed ? (i === 0 ? -1 : 1) : 0
+    plot(c, rowX(0) + ex + fling, rowY(0), C.body)
+  })
+
+  // The face: cheeks, eyes, mouth.
+  for (const cx of CHEEKS) {
+    plot(c, cx, y0 + 5, p.cheeks)
+  }
+
+  drawEyes(c, 0, y0, p.eyes)
+
+  if (p.mouth !== 'none') {
+    plot(c, MOUTH[0], y0 + MOUTH[1], C.mouth)
+  }
+
+  if (p.mouth === 'open') {
+    plot(c, MOUTH[0], y0 + MOUTH[1] + 1, C.tongue)
+  }
+
+  // The arm: swinging on a trot, up on a hop, waving, or high on a stretch.
+  const arm = (point: readonly [number, number], lift = 0) =>
+    plot(c, point[0], y0 + point[1] - lift, C.shade)
+
+  if (p.arm === 'swing') {
+    arm(ARM.rest, p.phase < 2 ? 1 : 0)
+  } else if (p.arm === 'up') {
+    arm(ARM.up)
+  } else if (p.arm === 'high') {
+    arm(ARM.up)
+    arm(ARM.high)
+  } else if (p.arm === 'wave') {
+    arm(ARM.up)
+
+    if (Math.floor(t / 3) % 2 === 0) {
+      arm(ARM.high)
+    }
   } else {
-    sprite(c, LEAD, x0, top, { l: C.light, b: C.body }, isFlipped)
+    arm(ARM.rest)
   }
 
-  // Eyes: shut asleep or blinking, else looking about.
-  const isShut = act === 'sleep' || isBlinking(frame, lead.blinkAt)
-  let look = 0
+  // Feet: a trot lifts one at a time, a landing spreads them, sitting hides them.
+  const feet = y0 + 7
+  const [left = 3, right = 5] = FEET
 
-  if (act === 'look') {
-    look = Math.floor(t / 8) % 2 === 0 ? -1 : 1
-  } else if (act === 'turn' || act === 'peek') {
-    look = -1 // back at the crew
-  }
-
-  for (const ex of [2, 4]) {
-    plot(c, x0 + ex + look, top + 1, isShut ? (act === 'sleep' ? C.shade : C.body) : C.eye)
-  }
-
-  // Arms.
-  if (act === 'stretch') {
-    plot(c, at(0), top - 1, C.shade)
-    plot(c, at(LEAD_W - 1), top - 1, C.shade)
-    plot(c, at(0), top, C.shade)
-    plot(c, at(LEAD_W - 1), top, C.shade)
-  } else if (act === 'wave' || act === 'turn') {
-    const isUp = Math.floor(t / 3) % 2 === 0
-    plot(c, at(0), top + 2, C.shade)
-    plot(c, at(LEAD_W - 1), isUp ? top - 1 : top, C.shade)
-    plot(c, at(LEAD_W - 1), isUp ? top : top + 1, C.shade)
-  } else if (isRunning) {
-    plot(c, x0, phase < 2 ? top + 1 : top + 2, C.shade)
-    plot(c, x0 + LEAD_W - 1, phase < 2 ? top + 2 : top + 1, C.shade)
-  } else {
-    plot(c, x0, top + 2, C.shade)
-    plot(c, x0 + LEAD_W - 1, top + 2, C.shade)
-  }
-
-  // Legs: a trot (left, both, right, both), tucked in a hop, none sitting.
-  if (!isSitting) {
-    const feet = top + 3
-
-    if (!isRunning || phase !== 2) {
-      plot(c, x0 + 2, feet, C.shade)
+  if (p.feet === 'splay') {
+    plot(c, left - 1, feet, C.shade)
+    plot(c, right + 1, feet, C.shade)
+  } else if (p.feet !== 'none') {
+    if (p.feet !== 'right') {
+      plot(c, left, feet, C.shade)
     }
 
-    if (!isRunning || phase !== 0) {
-      plot(c, x0 + 4, feet, C.shade)
-    }
-
-    if (act === 'hop' && t % HOP.length === HOP.length - 1) {
-      dust(c, x0 + 1, x0 + 5)
+    if (p.feet !== 'left') {
+      plot(c, right, feet, C.shade)
     }
   }
 
-  // What is on its mind.
+  if (act === 'hop' && t % LEAP.length === LANDING) {
+    dust(c, 1, 7)
+  }
+
+  // What is on its mind, in the row over its head and the column before it.
   if (act === 'sleep') {
     for (const lag of [0, 12]) {
       const age = (t + lag) % 24
 
       if (age < 18) {
         const rise = Math.floor(age / 6)
-        plot(c, x0 + 5 + Math.floor(age / 9), top - 1 - rise, C.zz[rise] ?? C.zz[2])
+        plot(c, 8 + Math.floor(age / 9), y0 - rise, C.zz[rise] ?? C.zz[2])
       }
     }
   } else if (site === 'spinner' && act !== 'hop') {
     if (lead.hasIdea && t > 4) {
+      // A bulb lights up between its ears.
       if (t < 10 ? t % 2 === 0 : true) {
-        plot(c, x0 + 3, top - 2, C.bulb)
+        plot(c, 4, y0, C.bulb)
       }
     } else if (s.mode === 'thinking') {
       const k = frame % 18
 
       if (k < 12) {
-        plot(c, at(5), top - 1, C.thought)
+        plot(c, 8, LEAD_TOP - 1, C.thought)
       }
 
       if (k >= 6) {
-        plot(c, at(6), top - 2, C.thought)
+        plot(c, 9, LEAD_TOP - 2, C.thought)
       }
     } else if (s.mode === 'tool-use' && noise(frame, 1) < 0.4) {
       const spots = [
-        [6, top - 1],
-        [5, top - 2],
-        [6, top - 2],
+        [9, LEAD_TOP - 1],
+        [8, LEAD_TOP - 2],
+        [9, LEAD_TOP - 2],
       ] as const
       const spot = spots[Math.floor(noise(frame, 2) * spots.length)] ?? spots[0]
       const color = C.spark[Math.floor(noise(frame, 3) * C.spark.length)] ?? C.spark[0]
-      plot(c, at(spot[0]), spot[1], color)
+      plot(c, spot[0], spot[1], color)
+    }
+  }
+
+  return c
+}
+
+const drawLead = (c: Canvas, frame: number, x0: number, site: Site) => {
+  // In the band while Claude still works elsewhere, it naps.
+  const act = site === 'band' && !lead.isResting ? 'sleep' : lead.act
+  const art = leadSprite(frame, act, site)
+  const isFlipped = act === 'turn'
+
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < LEAD_W; x += 1) {
+      const color = art.px[y * LEAD_W + x] ?? NONE
+
+      if (color !== NONE) {
+        plot(c, x0 + (isFlipped ? LEAD_W - 1 - x : x), y, color)
+      }
     }
   }
 }
@@ -553,12 +752,12 @@ const drawAgent = (c: Canvas, frame: number, m: Member, x: number, lift: number)
   const isWalking = act === 'walk' || act === 'carry'
   const phase = Math.floor((frame + m.offset) / 3) % 4
   const hop = act === 'hop' ? SMALL_HOP[t % SMALL_HOP.length] ?? 0 : 0
-  const top = GROUND - 2 + lift + hop
+  const top = GROUND - 4 + lift + hop
   const light = mix(m.hue, 0xffffff, 0.35)
   const shade = mix(m.hue, 0x000000, 0.3)
   const eye = isBlinking(frame, m.blinkAt) ? m.hue : C.eye
 
-  sprite(c, MINI, x, top, { e: eye, l: light, b: m.hue })
+  sprite(c, MINI, x, top, { e: light, b: m.hue, k: eye })
 
   // Arms: up with a box or a cheer, else swinging.
   if (act === 'carry') {
@@ -566,27 +765,27 @@ const drawAgent = (c: Canvas, frame: number, m: Member, x: number, lift: number)
       plot(c, x + dx, top - 1, C.box)
     }
 
-    plot(c, x, top, shade)
-    plot(c, x + HELPER_W - 1, top, shade)
-  } else if (act === 'cheer') {
-    const isUp = Math.floor(t / 2) % 2 === 0
-    plot(c, x, isUp ? top - 1 : top, shade)
-    plot(c, x + HELPER_W - 1, isUp ? top : top - 1, shade)
-  } else if (isWalking) {
-    plot(c, x, phase < 2 ? top : top + 1, shade)
-    plot(c, x + HELPER_W - 1, phase < 2 ? top + 1 : top, shade)
-  } else {
     plot(c, x, top + 1, shade)
     plot(c, x + HELPER_W - 1, top + 1, shade)
+  } else if (act === 'cheer') {
+    const isUp = Math.floor(t / 2) % 2 === 0
+    plot(c, x, isUp ? top + 1 : top + 3, shade)
+    plot(c, x + HELPER_W - 1, isUp ? top + 3 : top + 1, shade)
+  } else if (isWalking) {
+    plot(c, x, phase < 2 ? top + 2 : top + 3, shade)
+    plot(c, x + HELPER_W - 1, phase < 2 ? top + 3 : top + 2, shade)
+  } else {
+    plot(c, x, top + 3, shade)
+    plot(c, x + HELPER_W - 1, top + 3, shade)
   }
 
   // Legs.
   if (!isWalking || phase !== 2) {
-    plot(c, x + 1, top + 2, shade)
+    plot(c, x + 1, top + 4, shade)
   }
 
   if (!isWalking || phase !== 0) {
-    plot(c, x + 3, top + 2, shade)
+    plot(c, x + 3, top + 4, shade)
   }
 
   if (act === 'hop' && t % SMALL_HOP.length === 4) {
@@ -595,8 +794,8 @@ const drawAgent = (c: Canvas, frame: number, m: Member, x: number, lift: number)
 
   // A waiting agent taps its foot.
   if (m.isWaiting && Math.floor(frame / 4) % 2 === 0) {
-    plot(c, x + 3, top + 2, NONE)
-    plot(c, x + 4, top + 2, shade)
+    plot(c, x + 3, top + 4, NONE)
+    plot(c, x + 4, top + 4, shade)
   }
 }
 
