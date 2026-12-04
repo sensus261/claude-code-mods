@@ -2230,7 +2230,7 @@ export const register: Register = on => {
 
   // Between turns: the band above the prompt. The lead says goodbye there as
   // a turn ends, then naps at its end, with the crew of background work.
-  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const isGoodbye = s.goodbye !== undefined
     const isPetted = s.frame - s.petAt < PET_TICKS
     const isShown =
@@ -2253,6 +2253,17 @@ export const register: Register = on => {
     const elements = $.ui.resolve(e)
     const { Box } = elements
 
-    return <Box justifyContent="flex-end">{withCard($, elements, mount)}</Box>
+    // The crew stands above whatever else fills the band (the usage line), so
+    // that line sits right on the prompt instead of under a gap.
+    const below = await next(e)
+
+    return (
+      <Box flexDirection="column">
+        <Box height={ROWS} justifyContent="flex-end">
+          {withCard($, elements, mount)}
+        </Box>
+        {below}
+      </Box>
+    )
   })
 }
