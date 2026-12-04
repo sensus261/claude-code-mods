@@ -36,21 +36,23 @@ The main critter also reacts to what Claude does:
 - **When a tool call fails** it flinches, with a sweat drop and a "!".
 - **When the turn ends** it says goodbye on the "Baked for…" line, then walks off: a cheer with confetti and a heart when Claude answered, a dizzy spell after Esc, a slump under a rain cloud after an error.
 
+![working-critter: the main critter's reactions, animated: a magnifier, a pencil, a globe, a keyboard, a question mark, a flinch, a cheer, a dizzy spell, a slump and a pet](docs/images/working-critter-reactions.svg)
+
 Hover over the crew for a card saying what Claude and each helper are on, with a **♥ pet** button. `/critter pet` pets it too: a happy wiggle and hearts, even between turns. Pet it five times in a row and it gets dizzy. The card needs a terminal that reports the mouse, as fullscreen mode (`"tui": "fullscreen"`) does.
 
 In a small window, type `/critter` to hide the crew for the rest of the session, and `/critter` again to bring it back (`/critter off` and `/critter on` set it outright). It works mid-turn and stays hidden through a plugin reload. New sessions start with the crew shown.
 
 `/critter sound on` turns on tiny chiptune sounds: a chirp when you pet it, a fanfare when a turn is answered, a sad two-note when something fails, a rising chime when Claude waits on you, a pop when a helper drops in. At most one every 2 seconds. The choice holds for every session after; `/critter sound off` mutes them. They play on macOS; elsewhere the terminal has no player and stays quiet. The clips are made by `node plugins/working-critter/sounds/make.mjs`.
 
-While Claude works, left to right: a monitor, a background shell, two subagents and the main critter. Here the monitor reports an event, the shell finishes (green flash, then a puff) and a new one drops in.
+While Claude works, left to right: a monitor, a background shell, a subagent carrying a box, and the main critter. The main critter thinks, holds a magnifier while a Grep runs, hops, and turns back to wave as a second subagent drops in. The monitor reports an event and the shell finishes (green flash, then a puff).
 
-![working-critter: the crew in the top-right corner while Claude works, animated](docs/images/working-critter.svg)
+![working-critter: the crew on the working row above the prompt while Claude works, animated](docs/images/working-critter.svg)
 
-Between turns the crew waits in the band above the prompt, with the main critter dozing, peeking and stretching.
+Between turns the crew waits in the band above the prompt, with the main critter dozing, peeking, stretching and getting petted.
 
 ![working-critter: the crew in the band above the prompt between turns, animated](docs/images/working-critter-band.svg)
 
-The images are SVG renders drawn from the plugins' own bar and sprite code, not terminal captures; the critter ones are animated.
+The images are SVG renders drawn from the plugins' own bar and sprite code, not terminal captures; the critter ones are animated. `bun docs/images/render-critter.ts` redraws the critter ones.
 
 ## Install
 
