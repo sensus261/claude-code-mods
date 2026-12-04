@@ -304,3 +304,124 @@ test('while Claude works, the band leaves the crew to the working row', async ($
   )
   await clock.advance(GONE)
 })
+
+// The session the mod keeps its choice under, and its store in memory.
+const SESSION = 'session-1'
+
+// It starts (or reloads), takes the mod's command, and names itself.
+const session = (on: On, id: string, entries?: Record<string, unknown>) => {
+  const commands: string[] = []
+
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', (_, e) => {
+    commands.push(e.name)
+
+    return { value: { command: e.name } }
+  })
+  on('session.id', () => ({ value: id }))
+  mock.store(on, entries)
+
+  return { commands }
+}
+
+const START = { cwd: '/repo', surface: 'terminal', isInteractive: true } as const
+
+// The person typing `/critter <args>` at the prompt.
+const critter = ($: Engine, args: string) =>
+  $.command.run({
+    command: 'critter',
+    args,
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 120 },
+  })
+
+test('/critter off hides the crew and keeps the label; /critter brings it back', async ($, on) => {
+  const { clock } = engine(on)
+  const { commands } = session(on, SESSION)
+  await $.session.start(START)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(commands).toEqual(['critter'])
+  expect(await ui.find({ key: 'critter' })).toBeDefined()
+
+  const off = await critter($, 'off')
+  await clock.advance(TICK)
+
+  expect(off.text).toMatch(/hidden/)
+  expect(await ui.find({ type: 'Text', text: /Sauteing/ })).toBeDefined()
+  expect(await ui.find({ key: 'critter' })).toBeUndefined()
+
+  // A reload reads the choice back from the store.
+  await $.session.start(START)
+  await clock.advance(TICK)
+
+  expect(await ui.find({ key: 'critter' })).toBeUndefined()
+
+  const back = await critter($, '')
+  await clock.advance(TICK)
+
+  expect(back.text).toMatch(/shown/)
+  expect(await ui.find({ key: 'critter' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/critter with a word it does not know says how to use it and changes nothing', async ($, on) => {
+  engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+
+  const answer = await critter($, 'dance')
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(answer.text).toMatch(/Usage/)
+  expect(await ui.find({ key: 'critter' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a hidden crew stays out of the band between turns too', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+  await runTool(
+    $,
+    'tu-5',
+    'Monitor',
+    { description: 'CI', timeout_ms: 300000, command: 'watch-ci' },
+    { taskId: 'monitor-3', timeoutMs: 300000 },
+  )
+  await clock.advance(3 * TICK)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect(await ui.find({ key: 'crew' })).toBeDefined()
+
+  await critter($, 'off')
+  await clock.advance(TICK)
+
+  expect(await ui.find({ key: 'crew' })).toBeUndefined()
+
+  await critter($, 'on')
+  await notify($, 'row-5', 'monitor-3', 'completed')
+  await clock.advance(GONE)
+  await ui.unmount()
+})
+
+test('a session already hidden in the store starts hidden', async ($, on) => {
+  engine(on)
+  session(on, SESSION, { hiddenSessions: ['session-0', SESSION] })
+  await $.session.start(START)
+  const same = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(await same.find({ key: 'critter' })).toBeUndefined()
+  expect(await same.find({ type: 'Text', text: /Sauteing/ })).toBeDefined()
+  await same.unmount()
+})
+
+test('a new session is not hidden by the choice of another', async ($, on) => {
+  engine(on)
+  session(on, 'session-2', { hiddenSessions: [SESSION] })
+  await $.session.start(START)
+  const fresh = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(await fresh.find({ key: 'critter' })).toBeDefined()
+  await fresh.unmount()
+})

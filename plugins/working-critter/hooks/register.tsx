@@ -221,6 +221,7 @@ const s = {
   isBusy: false,
   isSyncing: false,
   isDirty: false,
+  isHidden: false, // `/critter off`: the crew stays out of sight this session
   mounted: new Map<string, Mount>(),
   crew: new Map<string, Member>(),
   mode: 'requesting' as Mode,
@@ -1133,6 +1134,76 @@ const noteTask = ($: EngineInterface, id: string, status: string | undefined) =>
   }
 }
 
+// ----------------------------------------------------------------- toggle ---
+
+// `/critter` hides the crew for the rest of a session (a small window, say)
+// and brings it back. The sessions it is hidden in are kept in the plugin's
+// store by id: a reload keeps the choice, a new session starts with the crew
+// shown, and two sessions side by side each keep their own.
+const HIDDEN_KEY = 'hiddenSessions'
+const HIDDEN_KEEP = 20 // the most recent sessions remembered
+
+const hiddenSessions = async ($: EngineInterface): Promise<string[]> => {
+  const stored = await $.store.get(HIDDEN_KEY)
+
+  return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
+}
+
+const readHidden = async ($: EngineInterface) => {
+  try {
+    const [id, ids] = await Promise.all([$.session.id(), hiddenSessions($)])
+    s.isHidden = ids.includes(id)
+  } catch {
+    // No store or session id here: the crew shows, as it does by default.
+  }
+}
+
+const setHidden = async ($: EngineInterface, isHidden: boolean) => {
+  s.isHidden = isHidden
+
+  if (isHidden) {
+    s.mounted.clear()
+  } else {
+    start($)
+  }
+
+  try {
+    // Every drawing asks again: the working row and the band.
+    $.ui.invalidate('ui.render')
+
+    const [id, ids] = await Promise.all([$.session.id(), hiddenSessions($)])
+    const others = ids.filter(other => other !== id)
+    await $.store.set(HIDDEN_KEY, isHidden ? [...others, id].slice(-HIDDEN_KEEP) : others)
+  } catch {
+    // Not kept: this session still has the choice until a reload.
+  }
+}
+
+const USAGE = 'Usage: /critter [on|off]. With no argument it toggles the critter for this session.'
+
+const toggle = async ($: EngineInterface, args: string): Promise<{ text: string }> => {
+  const word = args.trim().toLowerCase()
+  let isHidden: boolean
+
+  if (word === '') {
+    isHidden = !s.isHidden
+  } else if (word === 'off' || word === 'hide') {
+    isHidden = true
+  } else if (word === 'on' || word === 'show') {
+    isHidden = false
+  } else {
+    return { text: USAGE }
+  }
+
+  await setHidden($, isHidden)
+
+  return {
+    text: isHidden
+      ? 'Critter hidden for this session. /critter brings it back.'
+      : 'Critter shown. /critter off hides it again.',
+  }
+}
+
 // ------------------------------------------------------------------- mod ---
 
 // Bookkeeping never stands in an event's way: a slip here costs a critter,
@@ -1146,6 +1217,26 @@ const quietly = (work: () => void) => {
 }
 
 export const register: Register = on => {
+  // Runs again on a reload: the command comes back, and so does the choice.
+  on('session.start', async ($, e, next) => {
+    try {
+      await $.command.register({
+        name: 'critter',
+        description: 'Show or hide the working critter for this session',
+        argumentHint: '[on|off]',
+        immediate: true,
+      })
+    } catch {
+      // No command here: the crew shows as before.
+    }
+
+    await readHidden($)
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'critter' }, ($, e) => toggle($, e.args))
+
   on('turn.start', ($, e, next) => {
     quietly(() => {
       if (e.agentId === undefined) {
@@ -1214,7 +1305,9 @@ export const register: Register = on => {
   // The row that carries Claude's own "working" label: keep it whole, and
   // hang the crew over its empty right end.
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
-    if (e.surface !== 'terminal') {
+    if (e.surface !== 'terminal' || s.isHidden) {
+      s.mounted.delete(e.requestId)
+
       return next(e)
     }
 
@@ -1246,7 +1339,11 @@ export const register: Register = on => {
   // the prompt, the lead asleep at its end.
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     const isShown =
-      e.surface === 'terminal' && !e.props.isWorking && !e.props.hasSurvey && s.crew.size > 0
+      e.surface === 'terminal' &&
+      !s.isHidden &&
+      !e.props.isWorking &&
+      !e.props.hasSurvey &&
+      s.crew.size > 0
 
     if (!isShown) {
       s.mounted.delete(e.requestId)

@@ -29,6 +29,8 @@ Two small mods for the Claude Code terminal UI, and a workflow toolkit. Install 
 
 Newcomers drop in from above. Between turns, while background work is still running, the crew moves to a band above the prompt and the main critter sleeps beside it.
 
+In a small window, type `/critter` to hide the crew for the rest of the session, and `/critter` again to bring it back (`/critter off` and `/critter on` set it outright). It works mid-turn and stays hidden through a plugin reload. New sessions start with the crew shown.
+
 While Claude works, left to right: a monitor, a background shell, two subagents and the main critter. Here the monitor reports an event, the shell finishes (green flash, then a puff) and a new one drops in.
 
 ![working-critter: the crew in the top-right corner while Claude works, animated](docs/images/working-critter.svg)
