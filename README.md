@@ -36,6 +36,8 @@ The main critter also reacts to what Claude does:
 - **When a tool call fails** it flinches, with a sweat drop and a "!".
 - **When the turn ends** it says goodbye on the "Baked for…" line, then walks off: a cheer with confetti and a heart when Claude answered, a dizzy spell after Esc, a slump under a rain cloud after an error.
 
+Hover over the crew for a card saying what Claude and each helper are on, with a **♥ pet** button. `/critter pet` pets it too: a happy wiggle and hearts, even between turns. Pet it five times in a row and it gets dizzy. The card needs a terminal that reports the mouse, as fullscreen mode (`"tui": "fullscreen"`) does.
+
 In a small window, type `/critter` to hide the crew for the rest of the session, and `/critter` again to bring it back (`/critter off` and `/critter on` set it outright). It works mid-turn and stays hidden through a plugin reload. New sessions start with the crew shown.
 
 While Claude works, left to right: a monitor, a background shell, two subagents and the main critter. Here the monitor reports an event, the shell finishes (green flash, then a puff) and a new one drops in.

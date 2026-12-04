@@ -81,6 +81,8 @@ const colorsOf = (cells: string | undefined): Set<number> => {
 const LENS = 0xbfe3ff // the magnifier
 const SWEAT = 0x7cc4f0 // a flinch's sweat drop
 const ASKING = [0xffd166, 0xfff3c4] // the "?"
+const HEART = 0xff6b81
+const STARS = [0xffd166, 0xfff3c4] // a dizzy spell's
 
 // A tool call's row in the transcript: drawn while it runs, then again with
 // its result.
@@ -602,4 +604,67 @@ test('a hidden crew says no goodbye', async ($, on) => {
 
   await critter($, 'on')
   await line.unmount()
+})
+
+test('the hover card says what the crew is on, and offers a pet', async ($, on) => {
+  const { clock } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await runTool(
+    $,
+    'tu-6',
+    'Bash',
+    { command: 'npm run dev', run_in_background: true },
+    { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'shell-6' },
+  )
+  await clock.advance(3 * TICK)
+
+  expect(await ui.find({ type: 'Text', text: /Claude is thinking/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 background shell: npm run dev/ })).toBeDefined()
+  expect(await ui.find({ key: 'pet' })).toBeDefined()
+
+  await notify($, 'row-6', 'shell-6', 'completed')
+  await clock.advance(GONE)
+  await ui.unmount()
+})
+
+test('a pet makes the lead wiggle with hearts; too many make it dizzy', async ($, on) => {
+  const { clock, frames } = engine(on)
+  const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+  await clock.advance(3 * TICK)
+  await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+  await clock.advance(3 * TICK)
+
+  expect(colorsOf(frames.get('critter')).has(HEART)).toBe(true)
+
+  for (let i = 0; i < 4; i += 1) {
+    await $.ui.press({ plugin: PLUGIN, key: 'pet' })
+  }
+
+  await clock.advance(3 * TICK)
+  const colors = colorsOf(frames.get('critter'))
+
+  expect(colors.has(HEART)).toBe(false)
+  expect(STARS.some(color => colors.has(color))).toBe(true)
+  await clock.advance(60 * TICK)
+  await ui.unmount()
+})
+
+test('/critter pet between turns brings the lead out in the band for a moment', async ($, on) => {
+  const { clock } = engine(on)
+  session(on, SESSION)
+  await $.session.start(START)
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+
+  const answer = await critter($, 'pet')
+  await clock.advance(2 * TICK)
+
+  expect(answer.text).toBe('♥')
+  expect(await band.find({ key: 'crew' })).toBeDefined()
+
+  await clock.advance(30 * TICK)
+
+  expect(await band.find({ key: 'crew' })).toBeUndefined()
+  await band.unmount()
 })

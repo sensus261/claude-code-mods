@@ -1,4 +1,12 @@
-import type { EngineInterface, Register } from 'claude-code'
+import type {
+  BoxProps,
+  ButtonProps,
+  ElementConstructor,
+  EngineInterface,
+  RasterProps,
+  Register,
+  TextProps,
+} from 'claude-code'
 
 // ---------------------------------------------------------------------------
 // working-critter: a tiny pixel crew trots at the right end of the row that
@@ -37,6 +45,10 @@ const OOPS_TICKS = 24 // the lead's flinch at a failed tool call
 const GOODBYE_TICKS = 46 // the lead's goodbye after a turn, ~3 s, its walk-off included
 const CLAIM_TICKS = 8 // how long the turn's closing line has to show up for the goodbye
 const HOLD_TICKS = 15 // a prop stays in hand this long after its tool is done, so a quick one shows
+const PET_TICKS = 20 // a pet's happy wiggle
+const FUSS_PETS = 5 // this many pets in FUSS_TICKS make it dizzy
+const FUSS_TICKS = 45
+const CARD_W = 34 // the hover card's width, in columns
 const MAX_HELPERS = 8
 
 // Widths, in pixels (= terminal columns).
@@ -215,6 +227,7 @@ type Site = 'spinner' | 'band' | 'goodbye'
 type Member = {
   id: string
   kind: Kind
+  label: string | undefined // what it is on, for the hover card
   hue: number
   offset: number // desyncs its steps from the others'
   bornAt: number
@@ -260,12 +273,14 @@ const s = {
   idle: 0,
   // Tool rows seen running, by row id (the call's id), with the prop the
   // lead holds for each, if any.
-  tools: new Map<string, ToolKind | undefined>(),
+  tools: new Map<string, { tool: string; kind: ToolKind | undefined }>(),
   held: undefined as { kind: ToolKind; until: number } | undefined, // the last prop, still in hand
   // Calls waiting on the person (a permission prompt, a question), by id.
   asking: new Map<string, number>(),
   askAt: 0,
   oopsAt: -Infinity,
+  petAt: -Infinity,
+  pets: [] as number[], // the ticks of the latest pets
   // The goodbye after a turn, and the closing line it plays on once found.
   goodbye: undefined as { kind: Goodbye; at: number; requestId: string | undefined } | undefined,
 }
@@ -517,7 +532,7 @@ type Feet = 'stand' | 'left' | 'right' | 'splay' | 'none'
 
 // What the lead is doing on a frame: one of its own acts, or a reaction that
 // takes over (a question for the person, a flinch, a goodbye).
-type Act = LeadAct | 'ask' | 'oops' | Goodbye
+type Act = LeadAct | 'ask' | 'oops' | 'pet' | Goodbye
 
 // How the lead holds itself on one frame of an act.
 type Pose = {
@@ -624,6 +639,15 @@ const leadPose = (frame: number, act: Act, t: number): Pose => {
     // Turned to the person, waving: it waits on them.
     p.mouth = 'o'
     p.arm = 'wave'
+  } else if (act === 'pet') {
+    // A happy wiggle, ears bouncing.
+    p.dx = Math.floor(t / 2) % 2
+    p.eyes = 'happy'
+    p.mouth = 'open'
+    p.arm = 'up'
+    p.cheeks = C.glow
+    p.isSplayed = Math.floor(t / 3) % 2 === 0
+    p.tailEvery = 1
   } else if (act === 'oops') {
     if (t < 3) {
       p.dx = -1
@@ -910,6 +934,13 @@ const leadSprite = (frame: number, act: Act, t: number, site: Site): Canvas => {
     }
   } else if (act === 'ask') {
     glyph(c, QUESTION, 10, LEAD_TOP - 2, Math.floor(frame / 4) % 3 === 0 ? C.spark[2] : C.spark[0])
+  } else if (act === 'pet') {
+    // Hearts floating up, one after another.
+    const rise = Math.floor((t % 12) / 3)
+
+    for (const [dx, dy] of HEART) {
+      plot(c, 10 + dx, LEAD_TOP + 1 - rise + dy, C.heart)
+    }
   } else if (act === 'oops') {
     // A sweat drop runs down, and a "!" flashes.
     plot(c, x0 + 8, y0 + (Math.floor(t / 3) % 4), C.sweat)
@@ -998,6 +1029,11 @@ const leadAct = (frame: number, site: Site): { act: Act; t: number } => {
 
   if (site === 'goodbye' && bye !== undefined) {
     return { act: bye.kind, t: frame - bye.at }
+  }
+
+  // Petted: happy, or dizzy when it is too much.
+  if (frame - s.petAt < PET_TICKS) {
+    return { act: s.pets.length >= FUSS_PETS ? 'dizzy' : 'pet', t: frame - s.petAt }
   }
 
   if (site === 'band' && !lead.isResting) {
@@ -1366,6 +1402,11 @@ const step = async ($: EngineInterface) => {
     s.frame += 1
     advance(s.frame)
 
+    // A pet ended: the band may let the lead go.
+    if (s.frame - s.petAt === PET_TICKS) {
+      s.isDirty = true
+    }
+
     const bye = s.goodbye
 
     if (bye !== undefined) {
@@ -1444,10 +1485,12 @@ const start = ($: EngineInterface) => {
 
 // ------------------------------------------------------------ bookkeeping ---
 
-const join = ($: EngineInterface, id: string, kind: Kind) => {
+const join = ($: EngineInterface, id: string, kind: Kind, label?: string) => {
   const known = s.crew.get(id)
 
   if (known !== undefined) {
+    known.label = label ?? known.label
+
     // Back before its puff finished (a teammate's next turn): stay.
     known.leftAt = undefined
     known.outcome = undefined
@@ -1461,6 +1504,7 @@ const join = ($: EngineInterface, id: string, kind: Kind) => {
   s.crew.set(id, {
     id,
     kind,
+    label,
     hue: AGENT_HUES[h % AGENT_HUES.length] ?? C.body,
     offset: h % 12,
     bornAt: s.frame,
@@ -1510,7 +1554,7 @@ const syncAgents = async ($: EngineInterface) => {
         continue
       }
 
-      join($, agent.id, 'agent')
+      join($, agent.id, 'agent', agent.description || agent.name)
 
       const m = s.crew.get(agent.id)
       const isWaiting = agent.status === 'waiting'
@@ -1564,18 +1608,18 @@ const field = (value: unknown, key: string): string | undefined => {
 
 // A finished tool call: a command sent to the background (asked for, ctrl+b,
 // or past its timeout), a monitor armed, a task stopped.
-const noteTool = ($: EngineInterface, tool: string, response: unknown) => {
+const noteTool = ($: EngineInterface, tool: string, input: unknown, response: unknown) => {
   if (tool === 'Bash' || tool === 'PowerShell') {
     const id = field(response, 'backgroundTaskId')
 
     if (id !== undefined) {
-      join($, id, 'shell')
+      join($, id, 'shell', field(input, 'description') ?? field(input, 'command'))
     }
   } else if (tool === 'Monitor') {
     const id = field(response, 'taskId')
 
     if (id !== undefined) {
-      join($, id, 'monitor')
+      join($, id, 'monitor', field(input, 'description') ?? field(input, 'command'))
     }
   } else if (tool === 'TaskStop' || tool === 'KillShell' || tool === 'KillBash') {
     const id = field(response, 'task_id') ?? field(response, 'shell_id')
@@ -1608,9 +1652,9 @@ const TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
 const currentTool = (): ToolKind | undefined => {
   let kind: ToolKind | undefined
 
-  for (const k of s.tools.values()) {
-    if (k !== undefined) {
-      kind = k
+  for (const row of s.tools.values()) {
+    if (row.kind !== undefined) {
+      kind = row.kind
     }
   }
 
@@ -1619,6 +1663,17 @@ const currentTool = (): ToolKind | undefined => {
   }
 
   return kind
+}
+
+// The tool that started last and is still running, by name.
+const runningTool = (): string | undefined => {
+  let tool: string | undefined
+
+  for (const row of s.tools.values()) {
+    tool = row.tool
+  }
+
+  return tool
 }
 
 const QUESTION_KEY = 'question' // the AskUserQuestion dialog, in s.asking
@@ -1632,12 +1687,13 @@ const watchRow = (
   tool: string,
   isRunning: boolean,
   isFailed: boolean,
+  input: unknown,
   output: unknown,
 ) => {
   if (isRunning) {
     if (!s.tools.has(rowId)) {
       const kind = TOOL_KINDS[tool]
-      s.tools.set(rowId, kind)
+      s.tools.set(rowId, { tool, kind })
 
       // A new prop: the lead picks it up at once.
       if (kind !== undefined && !lead.isResting) {
@@ -1650,7 +1706,7 @@ const watchRow = (
     return
   }
 
-  const kind = s.tools.get(rowId)
+  const kind = s.tools.get(rowId)?.kind
 
   if (!s.tools.delete(rowId)) {
     return
@@ -1671,7 +1727,7 @@ const watchRow = (
     start($)
   }
 
-  noteTool($, tool, output)
+  noteTool($, tool, input, output)
 }
 
 // A call waits on the person: the lead holds up a "?" until it runs or ends.
@@ -1787,11 +1843,31 @@ const setHidden = async ($: EngineInterface, isHidden: boolean) => {
   }
 }
 
-const USAGE = 'Usage: /critter [on|off]. With no argument it toggles the critter for this session.'
+const USAGE =
+  'Usage: /critter [on|off|pet]. With no argument it toggles the critter for this session; pet pets it.'
+
+// A pet: a happy wiggle and hearts. Between turns the lead comes out in the
+// band for it.
+const pet = ($: EngineInterface) => {
+  s.pets = [...s.pets.filter(at => s.frame - at < FUSS_TICKS), s.frame]
+  s.petAt = s.frame
+  start($)
+  redraw($)
+}
 
 const toggle = async ($: EngineInterface, args: string): Promise<{ text: string }> => {
   const word = args.trim().toLowerCase()
   let isHidden: boolean
+
+  if (word === 'pet') {
+    if (s.isHidden) {
+      return { text: 'The critter is hidden. /critter on brings it back.' }
+    }
+
+    pet($)
+
+    return { text: '♥' }
+  }
 
   if (word === '') {
     isHidden = !s.isHidden
@@ -1810,6 +1886,98 @@ const toggle = async ($: EngineInterface, args: string): Promise<{ text: string 
       ? 'Critter hidden for this session. /critter brings it back.'
       : 'Critter shown. /critter off hides it again.',
   }
+}
+
+// ------------------------------------------------------------------ card ---
+
+const MODE_WORDS: Readonly<Record<Mode, string>> = {
+  requesting: 'getting started',
+  responding: 'writing',
+  thinking: 'thinking',
+  'tool-input': 'preparing a tool call',
+  'tool-use': 'running a tool',
+}
+
+// What the hover card says: what Claude is doing, then one line per kind of
+// helper, how many and what they are on.
+const cardLines = (site: Site): string[] => {
+  const tool = runningTool()
+  let head: string
+
+  if (s.asking.size > 0) {
+    head = 'Claude is waiting on you'
+  } else if (site !== 'spinner') {
+    head = 'Claude is resting'
+  } else if (tool !== undefined) {
+    head = `Claude is running ${tool}`
+  } else {
+    head = `Claude is ${MODE_WORDS[s.mode]}`
+  }
+
+  const lines = [head]
+  const kinds: [Kind, string, string][] = [
+    ['agent', 'subagent', 'subagents'],
+    ['shell', 'background shell', 'background shells'],
+    ['monitor', 'monitor', 'monitors'],
+  ]
+
+  for (const [kind, one, many] of kinds) {
+    const members = [...s.crew.values()].filter(m => m.kind === kind && m.leftAt === undefined)
+
+    if (members.length === 0) {
+      continue
+    }
+
+    const names = members.flatMap(m => (m.label === undefined ? [] : [m.label])).join(' · ')
+    lines.push(`${members.length} ${members.length === 1 ? one : many}${names === '' ? '' : `: ${names}`}`)
+  }
+
+  return lines
+}
+
+// Cut to the card's width and padded to it, so the line covers what is under it.
+const fit = (text: string, width: number): string =>
+  text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width)
+
+// The crew's drawing with its hover card: a pointer on the crew shows, to its
+// left, what everyone is on and a button to pet the lead. No hook runs on a
+// hover; the card is drawn with the crew and the surface reveals it.
+type CardElements = {
+  Box: ElementConstructor<BoxProps>
+  Text: ElementConstructor<TextProps>
+  Button: ElementConstructor<ButtonProps>
+  Raster: ElementConstructor<RasterProps>
+}
+
+const withCard = ($: EngineInterface, elements: CardElements, mount: Mount) => {
+  const { Box, Text, Button, Raster } = elements
+  const lines = cardLines(mount.site).slice(0, ROWS - 1)
+  const room = Math.max(1, CARD_W - 6)
+
+  return (
+    <Box key="crew-hover" width={mount.width} height={ROWS}>
+      <Raster key={mount.key} columns={mount.width} rows={ROWS} cells={toCells(scene(s.frame, mount))} />
+      <Box
+        position="absolute"
+        right={mount.width + 1}
+        bottom={0}
+        width={CARD_W}
+        flexDirection="column"
+        display="none"
+        hover={{ display: 'flex' }}
+      >
+        {lines.map((line, i) => (
+          <Text key={`line-${i}`} color={i === 0 ? 'claude' : undefined} dimColor={i > 0} wrap="truncate-end">
+            {fit(line, CARD_W)}
+          </Text>
+        ))}
+        <Box>
+          <Button key="pet" plain label="♥ pet" onPress={() => pet($)} />
+          <Text>{' '.repeat(room)}</Text>
+        </Box>
+      </Box>
+    </Box>
+  )
 }
 
 // ------------------------------------------------------------------- mod ---
@@ -1831,7 +1999,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'critter',
         description: 'Show or hide the working critter for this session',
-        argumentHint: '[on|off]',
+        argumentHint: '[on|off|pet]',
         immediate: true,
       })
     } catch {
@@ -1891,6 +2059,7 @@ export const register: Register = on => {
         e.props.tool,
         e.props.isRunning,
         e.props.isErrored && !e.props.isInterrupted,
+        e.props.input,
         e.props.output,
       ),
     )
@@ -1903,7 +2072,15 @@ export const register: Register = on => {
     quietly(() => {
       e.props.calls.forEach((call, i) => {
         const rowId = call.tool_use_id ?? `${e.requestId}:${i}`
-        watchRow($, rowId, call.tool, call.isRunning, call.isErrored && !call.isInterrupted, call.output)
+        watchRow(
+          $,
+          rowId,
+          call.tool,
+          call.isRunning,
+          call.isErrored && !call.isInterrupted,
+          call.input,
+          call.output,
+        )
       })
     })
 
@@ -2016,18 +2193,14 @@ export const register: Register = on => {
     start($)
 
     const label = await next(e)
-    const { Box, Raster } = $.ui.resolve(e)
+    const elements = $.ui.resolve(e)
+    const { Box } = elements
 
     return (
       <Box>
         {label}
         <Box position="absolute" right={0} top={-(ROWS - 1)}>
-          <Raster
-            key={mount.key}
-            columns={mount.width}
-            rows={ROWS}
-            cells={toCells(scene(s.frame, mount))}
-          />
+          {withCard($, elements, mount)}
         </Box>
       </Box>
     )
@@ -2038,12 +2211,13 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     const bye = s.goodbye
     const isGoodbye = bye !== undefined && bye.requestId === undefined && s.frame - bye.at >= CLAIM_TICKS
+    const isPetted = s.frame - s.petAt < PET_TICKS
     const isShown =
       e.surface === 'terminal' &&
       !s.isHidden &&
       !e.props.isWorking &&
       !e.props.hasSurvey &&
-      (s.crew.size > 0 || isGoodbye)
+      (s.crew.size > 0 || isGoodbye || isPetted)
 
     if (!isShown) {
       s.mounted.delete(e.requestId)
@@ -2055,17 +2229,9 @@ export const register: Register = on => {
     s.mounted.set(e.requestId, mount)
     start($)
 
-    const { Box, Raster } = $.ui.resolve(e)
+    const elements = $.ui.resolve(e)
+    const { Box } = elements
 
-    return (
-      <Box justifyContent="flex-end">
-        <Raster
-          key={mount.key}
-          columns={mount.width}
-          rows={ROWS}
-          cells={toCells(scene(s.frame, mount))}
-        />
-      </Box>
-    )
+    return <Box justifyContent="flex-end">{withCard($, elements, mount)}</Box>
   })
 }
