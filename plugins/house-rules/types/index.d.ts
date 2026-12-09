@@ -12,6 +12,8 @@ declare module 'claude-code' {
       skills: string[]
       /** The `--batch <dir>` a headless /task run was started with. */
       batch: string
+      /** Whether the paths note was added since the session started or compacted. */
+      pathsNoted: boolean
     }
   }
 }

@@ -54,7 +54,6 @@ const world = (on: On, w: World = {}) => {
     ran.push(e as Record<string, unknown>)
     return { result: 'ran' } as never
   })
-  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }))
   return { asked, ran }
 }
 
@@ -72,15 +71,6 @@ const rules = ($: Engine, args: string) =>
     origin: { kind: 'composer' },
     presentation: { isFullscreen: true, columns: 120 },
   })
-
-const COMPOSE = {
-  model: 'claude-opus-5-5',
-  promptModel: 'claude-opus-5-5',
-  surfaces: ['terminal'],
-  tools: ['Bash'],
-  outputStyle: null,
-  traits: [],
-} as const
 
 const say = ($: Engine, text: string) => $.prompt.submit({ text, origin: { kind: 'composer' } } as never)
 
@@ -335,16 +325,26 @@ test('a skill typed as a slash command counts as loaded', { options: { skillFirs
 
 // ------------------------------------------------------------ the prompt ---
 
-test('the paths rule adds one section; off, the prompt is untouched', async ($, on) => {
+test('the paths rule adds one note per session, again after a compaction; off, none', async ($, on) => {
   world(on)
+  const session = mock.session(on)
+  const summary = [{ role: 'user', text: 'Summary.', toolUses: [] }]
+  on('session.compact', () => ({ messages: summary }) as never)
   await $.session.start(START)
 
-  const on1 = await $.prompt.compose(COMPOSE as never)
-  expect(on1.sections.map(s => s.id)).toEqual(['intro', 'house-rules:paths'])
+  await say($, 'first')
+  await say($, 'second')
+  const notes = () => JSON.stringify(session.appended()).match(/complete absolute path/g)?.length ?? 0
+  expect(notes()).toBe(1)
+
+  await $.session.compact({ trigger: 'auto', messages: summary } as never)
+  await say($, 'third')
+  expect(notes()).toBe(2)
 
   await rules($, 'off paths')
-  const off = await $.prompt.compose(COMPOSE as never)
-  expect(off.sections.map(s => s.id)).toEqual(['intro'])
+  await $.session.compact({ trigger: 'auto', messages: summary } as never)
+  await say($, 'fourth')
+  expect(notes()).toBe(2)
 })
 
 test('/rules lists every rule and refuses an unknown one', async ($, on) => {

@@ -17,7 +17,7 @@ const RULES: Record<RuleId, string> = {
   issues: 'ask before opening an issue',
   env: 'refuse printing .env files',
   ci: 'refuse hand-written CI poll loops, point to the watch script',
-  paths: 'one prompt line: name files by full absolute path (next session)',
+  paths: 'one note per session: name files by full absolute path',
   'skill-first': 'hold a command until its skill is loaded (plugin config)',
 }
 const IDS = Object.keys(RULES) as RuleId[]
@@ -32,6 +32,7 @@ const PATHS =
 const grantsAtom = atom({ plugin: 'house-rules', key: 'grants' } as const, [] as Grant[])
 const skillsAtom = atom({ plugin: 'house-rules', key: 'skills' } as const, [] as string[])
 const batchAtom = atom({ plugin: 'house-rules', key: 'batch' } as const, '')
+const notedAtom = atom({ plugin: 'house-rules', key: 'pathsNoted' } as const, false)
 
 // Kept across sessions in the plugin's store: the rules switched off, and the
 // repositories that commit (and maybe push) without asking.
@@ -641,6 +642,13 @@ export const register: Register = (on, options) => {
       if (slash) await update($, skillsAtom, list => (list.includes(slash) ? list : [...list, slash]))
       const batch = /--batch\s+(\S+)/.exec(e.text)?.[1]
       if (batch) await update($, batchAtom, () => batch)
+      // The paths rule: one note the model reads, once a session and again
+      // after a compaction. A row, not a system prompt section, which a
+      // plugin above may pass over.
+      if (!(await read($, notedAtom)) && (await isOn($, 'paths'))) {
+        const added = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: PATHS }] } })
+        if (!('deny' in added)) await update($, notedAtom, () => true)
+      }
     } catch {
       // Nothing kept: the rules ask again.
     }
@@ -664,12 +672,15 @@ export const register: Register = (on, options) => {
     return ran
   }).catch(($, e, next) => next(e))
 
-  on('prompt.compose', async ($, e, next) => {
-    const composed = await next(e)
-    if (!(await isOn($, 'paths'))) return composed
-    return {
-      ...composed,
-      sections: [...composed.sections, { id: 'house-rules:paths', text: PATHS, scope: 'session' as const }],
+  on('session.compact', async ($, e, next) => {
+    const compacted = await next(e)
+    if (e.agentId === undefined && !('skip' in compacted)) {
+      try {
+        await update($, notedAtom, () => false)
+      } catch {
+        // The note stays where the summary left it.
+      }
     }
-  })
+    return compacted
+  }).catch(($, e, next) => next(e))
 }

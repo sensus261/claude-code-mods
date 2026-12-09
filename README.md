@@ -67,10 +67,10 @@ The images are SVG renders drawn from the plugins' own bar and sprite code, not 
 | `issues` | Before `gh issue create`, `glab issue create` or an MCP tool that creates an issue. |
 | `env` | Refuses reading a `.env` file into the conversation (`cat`, `sed`, `grep` without `-q`, the Read tool and the like). `grep -q`, `cut -d= -f1` and `.env.example` pass. |
 | `ci` | Refuses `gh run watch` and loops that poll `gh run` or `gh pr checks`, and points Claude to the Monitor tool running the bundled `scripts/watch-gh-run.sh`, which reports each failed step and ends by itself. |
-| `paths` | One line in the system prompt: name every file by its full absolute path. The one rule that costs tokens on every request, about 40. |
+| `paths` | One note of about 40 tokens at the start of each session, and again after a compaction: name every file by its full absolute path. The one rule that costs tokens before anything fires. |
 | `skill-first` | Holds a command until a skill is loaded. Set it in the plugin's `skillFirst` option as `command=skill` pairs: with `deploy-box=work-on-box`, a Bash call that runs `deploy-box` waits until the `work-on-box` skill is loaded. |
 
-`/rules` lists the rules and whether each is on. `/rules <rule>` toggles one; `/rules on <rule…>`, `/rules off <rule…>` and `all` set them. The choice is kept for every session. `/rules` never reaches the model; a change to `paths` applies from the next session. `/rules auto on`, `push` or `off` keeps or drops this repository's auto-commit (`push`: commit and push); add a path for another repository.
+`/rules` lists the rules and whether each is on. `/rules <rule>` toggles one; `/rules on <rule…>`, `/rules off <rule…>` and `all` set them. The choice is kept for every session. `/rules` never reaches the model. Turning `paths` off stops new notes; one already sent stays in its conversation. `/rules auto on`, `push` or `off` keeps or drops this repository's auto-commit (`push`: commit and push); add a path for another repository.
 
 A `/task --auto --batch <dir>` session, from `/parallel-tasks`, commits and pushes on its own branch while `<dir>/approval.json` lists it: never `main`, never a merge, never a force push. Where nobody can answer (a headless run) or a question is dismissed, the call is refused.
 
