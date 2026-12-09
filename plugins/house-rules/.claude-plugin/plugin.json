@@ -1,0 +1,14 @@
+{
+  "name": "house-rules",
+  "version": "0.1.0",
+  "description": "Your standing rules as hooks, switched with /rules: ask before commits, pushes, PRs, issues and sub-agents; never print .env; watch CI with a tested script. They cost no tokens until they fire.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "skillFirst": {
+      "type": "string",
+      "title": "Skill-first commands",
+      "description": "command=skill pairs, comma-separated (deploy-box=work-on-box). A Bash call that runs the command waits until that skill is loaded in the session.",
+      "default": ""
+    }
+  }
+}
