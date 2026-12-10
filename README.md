@@ -1,11 +1,12 @@
 # claude-code-mods
 
-Two small mods for the Claude Code terminal UI, and a workflow toolkit. Install any of them alone.
+Two small mods for the Claude Code terminal UI, your standing rules as switchable hooks, and a workflow toolkit. Install any of them alone.
 
 | Plugin | What it does |
 | --- | --- |
 | `usage-meter` | A row above the prompt with your session (5h) and weekly plan usage as bars, with the time until each resets. `/limits` opens a pane with pace, a hit-the-limit forecast, context and session cost. |
 | `working-critter` | A tiny pixel crew trots above the prompt while Claude is working: the main critter leads and reacts to what Claude does, with one follower per running subagent, background shell and monitor. Terminal only. |
+| `house-rules` | Your standing rules as hooks: ask before commits, pushes, PRs, issues and sub-agents; never print `.env`; watch CI with a tested script. `/rules` switches each one. They cost no tokens until they fire. |
 | `shipkit` | Your own `/<prefix>:*` workflow commands in any project (PRD → issue → PR / MR → checks → pre-merge review → ship, test playbooks, guided tours), forged from shared templates plus a profile scanned from the repo. `/shipkit:forge` installs or re-syncs them, committed or hidden from git; `/shipkit:harvest` brings improvements back. GitHub and GitLab. See [plugins/shipkit](plugins/shipkit/README.md). |
 
 ## usage-meter
@@ -54,6 +55,25 @@ Between turns the crew waits in the band above the prompt, with the main critter
 
 The images are SVG renders drawn from the plugins' own bar and sprite code, not terminal captures; the critter ones are animated. `bun docs/images/render-critter.ts` redraws the critter ones.
 
+## house-rules
+
+`house-rules` turns standing instructions into hooks. Each rule sits on the tool call it is about, so it puts nothing in the context until that call comes. Then it asks you in Claude Code's own question dialog, or refuses the call with one short line for Claude.
+
+| Rule | What it does |
+| --- | --- |
+| `commit` | Before `git commit`, and a merge, rebase, cherry-pick, revert or am: **OK this time**, **No, I'll do it manually** (Claude gives you the message instead) or **Yes, and auto-commit next time** for this repository and its worktrees. The question names the branch, the command and the staged files. |
+| `push` | Before `git push`, `gh pr create` or `merge`, `glab mr create` or `merge`: **Allow once**, **Allow until my next message** or **No**. |
+| `agents` | Before an Agent or Workflow call: **Sub-agents (parallel)**, **Sub-agents on Sonnet** (each Agent call moves to Sonnet) or **Single agent (sequential)**. One answer covers every sub-agent until your next message. |
+| `issues` | Before `gh issue create`, `glab issue create` or an MCP tool that creates an issue. |
+| `env` | Refuses reading a `.env` file into the conversation (`cat`, `sed`, `grep` without `-q`, the Read tool and the like). `grep -q`, `cut -d= -f1` and `.env.example` pass. |
+| `ci` | Refuses `gh run watch` and loops that poll `gh run` or `gh pr checks`, and points Claude to the Monitor tool running the bundled `scripts/watch-gh-run.sh`, which reports each failed step and ends by itself. |
+| `paths` | One note of about 40 tokens at the start of each session, and again after a compaction: name every file by its full absolute path. The one rule that costs tokens before anything fires. |
+| `skill-first` | Holds a command until a skill is loaded. Set it in the plugin's `skillFirst` option as `command=skill` pairs: with `deploy-box=work-on-box`, a Bash call that runs `deploy-box` waits until the `work-on-box` skill is loaded. |
+
+`/rules` lists the rules and whether each is on. `/rules <rule>` toggles one; `/rules on <rule…>`, `/rules off <rule…>` and `all` set them. The choice is kept for every session. `/rules` never reaches the model. Turning `paths` off stops new notes; one already sent stays in its conversation. `/rules auto on`, `push` or `off` keeps or drops this repository's auto-commit (`push`: commit and push); add a path for another repository.
+
+A `/task --auto --batch <dir>` session, from `/parallel-tasks`, commits and pushes on its own branch while `<dir>/approval.json` lists it: never `main`, never a merge, never a force push. Where nobody can answer (a headless run) or a question is dismissed, the call is refused.
+
 ## Install
 
 At the prompt of a terminal session:
@@ -61,6 +81,7 @@ At the prompt of a terminal session:
 ```
 /plugin install usage-meter --marketplace sensus261/claude-code-mods
 /plugin install working-critter --marketplace sensus261/claude-code-mods
+/plugin install house-rules --marketplace sensus261/claude-code-mods
 /plugin install shipkit --marketplace sensus261/claude-code-mods
 ```
 
@@ -69,6 +90,7 @@ From a shell:
 ```
 claude plugin install usage-meter --marketplace sensus261/claude-code-mods
 claude plugin install working-critter --marketplace sensus261/claude-code-mods
+claude plugin install house-rules --marketplace sensus261/claude-code-mods
 claude plugin install shipkit --marketplace sensus261/claude-code-mods
 ```
 
@@ -88,10 +110,11 @@ claude plugin marketplace update claude-code-mods
 .claude-plugin/marketplace.json     lists the plugins
 plugins/usage-meter/                hooks/register.tsx, types/ (state contract), tests
 plugins/working-critter/            hooks/register.tsx, tests
+plugins/house-rules/                hooks/register.ts, types/ (state contract), scripts/watch-gh-run.sh, tests
 plugins/shipkit/                    skills/ (forge, harvest), kit/ (renderer, templates, profile guide), tests
 ```
 
-Each mod is a self-contained hooks module: `hooks/hooks.json` points at `hooks/register.tsx`. `shipkit` is
+Each mod is a self-contained hooks module: `hooks/hooks.json` points at `hooks/register.tsx` (`register.ts` in house-rules). `shipkit` is
 skills plus a dependency-free Node renderer: `node --test plugins/shipkit/kit/*.test.mjs`.
 
 ## Develop
